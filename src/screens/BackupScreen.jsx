@@ -4,9 +4,12 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, CloudUpload, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
 import { authorize, getToken, logout } from '../api/yadisk.js';
-import { listBackups, restoreBackup, runBackup } from '../data/backup.js';
+import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/backup.js';
+import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
+
+const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
 const fmtDateTime = (iso) => {
   if (!iso) return null;
@@ -23,6 +26,8 @@ export default function BackupScreen() {
   const [toast, setToast] = useState(null);
   const [busy, setBusy] = useState(null); // {phase, done, total} | null
   const [expired, setExpired] = useState(false);
+  const [restoreError, setRestoreError] = useState('');
+  const online = useOnline();
   const [restoreList, setRestoreList] = useState(null); // null | [{name, modified}]
   const [, setTokenBump] = useState(0); // перерисовка после logout
 
@@ -38,9 +43,13 @@ export default function BackupScreen() {
     setExpired(false);
     try {
       const res = await runBackup(token, setBusy);
+      if (res.status === 'empty') {
+        setToast('В погребе пока нечего сохранять');
+        return;
+      }
       setToast(
         res.status === 'partial'
-          ? `Бэкап частично: ${res.failedPhotos} фото не залилось`
+          ? 'Копия не создана. Проверь загрузку фото.'
           : 'Бэкап готов'
       );
     } catch (err) {
@@ -53,33 +62,36 @@ export default function BackupScreen() {
 
   const openRestore = async () => {
     if (busy) return;
+    setRestoreError('');
+    setBusy({ phase: 'db' });
     try {
       setRestoreList(await listBackups(token));
     } catch (err) {
       if (err.status === 401) setExpired(true);
       else setToast('Не удалось получить список копий');
+    } finally {
+      setBusy(null);
     }
   };
 
   const doRestore = async (name) => {
-    const wines = await db.wines.count();
-    const tastings = await db.tastings.count();
-    const dateText = name.replace('T', ' ').replace('-', ':');
-    if (
-      !window.confirm(
-        `Заменит все текущие данные (${wines} ${pluralize(wines, 'вино', 'вина', 'вин')}, ${tastings} ${pluralize(tastings, 'дегустация', 'дегустации', 'дегустаций')}) данными копии от ${dateText}. Продолжить?`
-      )
-    )
-      return;
+    if (busy || !online) return;
+    const dateText = formatSnapshot(name);
+    setRestoreError('');
     setRestoreList(null);
     setBusy({ phase: 'db' });
     try {
-      const res = await restoreBackup(token, name, setBusy);
-      setToast(res.failedPhotos ? `Восстановлено, но ${res.failedPhotos} фото не скачалось` : 'Восстановлено');
+      const res = await restoreBackup(token, name, setBusy, (current, wines, tastings, photos) =>
+        window.confirm(
+          `Копия от ${dateText} проверена. Вин в копии — ${wines}, дегустаций — ${tastings}, фото — ${photos}. Сейчас вин на устройстве — ${current}. Заменить все текущие данные?`
+        )
+      );
+      if (res.cancelled) return setBusy(null);
+      setToast('Восстановлено');
       setTimeout(() => window.location.reload(), 800);
     } catch (err) {
       if (err.status === 401) setExpired(true);
-      else setToast('Восстановление не удалось');
+      setRestoreError(err instanceof RestoreError ? err.message : 'Не удалось восстановить копию.');
       setBusy(null);
     }
   };
@@ -99,6 +111,12 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
+      {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
+      {restoreError && (
+        <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">
+          {restoreError} Данные на устройстве не изменились.
+        </p>
+      )}
 
       {expired && (
         <p className="mt-3 rounded-lg bg-amber-100 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-200">
@@ -114,6 +132,7 @@ export default function BackupScreen() {
           </p>
           <button
             onClick={authorize}
+            disabled={!online}
             className="mt-3 w-full rounded-lg bg-wine-600 py-2.5 text-sm font-medium text-white dark:bg-wine-400 dark:text-stone-950"
           >
             Подключить Яндекс.Диск
@@ -124,7 +143,7 @@ export default function BackupScreen() {
           <div className="mt-4 rounded-xl bg-white p-4 dark:bg-stone-900">
             {status?.at ? (
               <p className="text-sm">
-                Последний бэкап: {fmtDateTime(status.at)}
+                {status.status === 'partial' ? 'Последняя попытка' : 'Последний бэкап'}: {fmtDateTime(status.at)}
                 {status.counts && (
                   <span className="text-stone-500 dark:text-stone-400">
                     {' · '}
@@ -140,7 +159,7 @@ export default function BackupScreen() {
             )}
             {status?.status === 'partial' && (
               <p className="mt-1 text-[13px] text-amber-600 dark:text-amber-400">
-                частично — {status.failedPhotos} фото не залилось, повторится при следующем бэкапе
+                Копия не создана. Не загружено фото — {status.failedPhotos}. Повтори попытку.
               </p>
             )}
             {status?.status === 'error' && (
@@ -151,7 +170,7 @@ export default function BackupScreen() {
 
             <button
               onClick={backupNow}
-              disabled={!!busy}
+              disabled={!!busy || !online}
               className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-wine-600 py-2.5 text-sm font-medium text-white disabled:opacity-60 dark:bg-wine-400 dark:text-stone-950"
             >
               {busy ? (
@@ -166,13 +185,14 @@ export default function BackupScreen() {
             </button>
             <button
               onClick={openRestore}
-              disabled={!!busy}
+              disabled={!!busy || !online}
               className="mt-2 w-full rounded-lg border border-stone-300 py-2.5 text-sm font-medium text-stone-700 disabled:opacity-60 dark:border-stone-600 dark:text-stone-300"
             >
               Восстановить из копии
             </button>
             <button
               onClick={disconnect}
+              disabled={!!busy}
               className="mt-2 w-full py-2 text-[13px] text-stone-400 dark:text-stone-500"
             >
               Отключить
@@ -188,10 +208,11 @@ export default function BackupScreen() {
               {restoreList.map((b) => (
                 <button
                   key={b.name}
+                  disabled={!!busy || !online}
                   onClick={() => doRestore(b.name)}
                   className="block w-full border-t border-stone-100 py-2.5 text-left text-sm first:border-0 dark:border-stone-800"
                 >
-                  {b.name.replace('T', ' · ').replace(/-(\d\d)$/, ':$1')}
+                  {formatSnapshot(b.name)}
                 </button>
               ))}
             </div>

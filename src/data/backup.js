@@ -8,6 +8,46 @@ import * as yd from '../api/yadisk.js';
 const TABLES = ['wines', 'photos', 'tastings', 'wineries', 'racks', 'restaurantScans', 'aiCache', 'meta'];
 const KEEP_BACKUPS = 5;
 
+export class RestoreError extends Error {}
+
+const hasCollection = dump =>
+  ['wines', 'racks', 'restaurantScans', 'wineries'].some(table => dump[table].length);
+
+function validateDump(dump) {
+  const invalid = () => {
+    throw new RestoreError('Копия повреждена или несовместима.');
+  };
+  if (!dump || typeof dump !== 'object' || Array.isArray(dump)) invalid();
+  // До P22.4 сохранялись только восемь массивов, без описания формата.
+  const legacy = !Object.hasOwn(dump, '_backup');
+  if (Object.keys(dump).some(key => key !== '_backup' && !TABLES.includes(key))) invalid();
+  if (!legacy && (dump._backup?.format !== 1 || dump._backup.schema !== db.verno)) invalid();
+  const ids = {};
+  for (const table of TABLES) {
+    const rows = dump[table];
+    if (!Array.isArray(rows) || (!legacy && dump._backup.counts?.[table] !== rows.length)) invalid();
+    const keys = new Set();
+    for (const row of rows) {
+      const key = row?.[table === 'meta' ? 'key' : 'id'];
+      if (typeof key !== 'string' || !key.trim() || keys.has(key)) invalid();
+      keys.add(key);
+    }
+    ids[table] = keys;
+  }
+  for (const wine of dump.wines) {
+    if (typeof wine.name !== 'string' ||
+        !['cellar', 'wishlist', 'history'].includes(wine.status)) invalid();
+  }
+  for (const t of dump.tastings) if (!ids.wines.has(t.wineId)) invalid();
+  for (const p of dump.photos) {
+    if (!/^[\w-]+$/.test(p.id) || (p.wineId != null && !ids.wines.has(p.wineId)) ||
+        (p.tastingId != null && !ids.tastings.has(p.tastingId))) invalid();
+  }
+  for (const scan of dump.restaurantScans) {
+    if (!Array.isArray(scan.photoIds) || scan.photoIds.some(id => !ids.photos.has(id))) invalid();
+  }
+}
+
 const now = () => new Date().toISOString();
 
 async function readStatus() {
@@ -21,26 +61,27 @@ async function writeStatus(value) {
 export async function runBackup(token, onProgress = null) {
   // 1. дамп базы без блобов
   const dump = {};
-  for (const name of TABLES) {
-    const rows = await db.table(name).toArray();
-    dump[name] =
-      name === 'photos' ? rows.map(({ blob, ...meta }) => meta) : rows;
-  }
+  await db.transaction('r', db.tables, async () => {
+    for (const name of TABLES) dump[name] = await db.table(name).toArray();
+  });
+  // На чистом устройстве после OAuth нельзя вытеснять настоящие копии пустыми.
+  if (!hasCollection(dump)) return { status: 'empty' };
+  const photos = dump.photos;
+  dump.photos = photos.map(({ blob, ...meta }) => meta);
+  dump._backup = {
+    format: 1, schema: db.verno,
+    counts: Object.fromEntries(TABLES.map(t => [t, dump[t].length])),
+  };
+  validateDump(dump);
   const counts = {
     wines: dump.wines.length,
     tastings: dump.tastings.length,
     photos: dump.photos.length,
   };
 
-  const ts = now().slice(0, 16).replace(':', '-'); // 2026-08-14T20-15
+  const ts = now().slice(0, 19).replaceAll(':', '-');
   onProgress?.({ phase: 'db' });
   await yd.mkdir(token, 'app:/backups').catch(() => {});
-  await yd.mkdir(token, `app:/backups/${ts}`).catch(() => {});
-  await yd.uploadFile(
-    token,
-    `app:/backups/${ts}/db.json`,
-    new Blob([JSON.stringify(dump)], { type: 'application/json' })
-  );
 
   // 2. фото, которых ещё нет в индексе
   await yd.mkdir(token, 'app:/photos').catch(() => {});
@@ -51,9 +92,8 @@ export async function runBackup(token, onProgress = null) {
     // индекса ещё нет — первая заливка
   }
   const indexSet = new Set(Array.isArray(indexed) ? indexed : []);
-  const photos = await db.photos.toArray();
   const toUpload = photos.filter((p) => p.blob && !indexSet.has(p.id));
-  let failedPhotos = 0;
+  let failedPhotos = photos.filter(p => !p.blob && !indexSet.has(p.id)).length;
   let done = 0;
   for (const p of toUpload) {
     try {
@@ -74,7 +114,18 @@ export async function runBackup(token, onProgress = null) {
       new Blob([JSON.stringify([...indexSet])], { type: 'application/json' })
     );
   }
-  console.debug(`[backup] фото: залито ${toUpload.length - failedPhotos}, пропущено по индексу ${photos.length - toUpload.length}`);
+  // Не показываем неполный снимок как готовую копию.
+  if (failedPhotos) {
+    const partial = { at: now(), counts, failedPhotos, status: 'partial' };
+    await writeStatus(partial);
+    return partial;
+  }
+  await yd.mkdir(token, `app:/backups/${ts}`);
+  await yd.uploadFile(
+    token,
+    `app:/backups/${ts}/db.json`,
+    new Blob([JSON.stringify(dump)], { type: 'application/json' })
+  );
 
   // 3. ротация: старые папки сверх KEEP_BACKUPS
   const dirs = (await yd.listDir(token, 'app:/backups'))
@@ -89,7 +140,7 @@ export async function runBackup(token, onProgress = null) {
     at: now(),
     counts,
     failedPhotos,
-    status: failedPhotos > 0 ? 'partial' : 'ok',
+    status: 'ok',
   };
   await writeStatus(status);
   return status;
@@ -103,36 +154,53 @@ export async function listBackups(token) {
     .sort((a, b) => b.name.localeCompare(a.name));
 }
 
-export async function restoreBackup(token, name, onProgress = null) {
+export async function restoreBackup(token, name, onProgress = null, confirmReplace = null) {
   onProgress?.({ phase: 'db' });
   const dump = await (
     await yd.downloadFile(token, `app:/backups/${name}/db.json`)
   ).json();
 
-  await db.transaction('rw', db.tables, async () => {
-    for (const t of TABLES) await db.table(t).clear();
-    for (const t of TABLES) {
-      if (Array.isArray(dump[t]) && dump[t].length) await db.table(t).bulkAdd(dump[t]);
-    }
-  });
-
-  // докачка блобов фото по id
-  const metas = dump.photos ?? [];
-  let failed = 0;
+  validateDump(dump);
+  if (!hasCollection(dump)) {
+    throw new RestoreError('В копии нет данных коллекции.');
+  }
+  // Все запросы и декодирование выполняются до открытия транзакции записи.
   let done = 0;
-  for (const m of metas) {
+  for (const m of dump.photos) {
+    onProgress?.({ phase: 'photos', done, total: dump.photos.length });
     try {
       const file = await yd.downloadFile(token, `app:/photos/${m.id}.jpg`);
       const blob = await file.blob();
-      await db.photos.update(m.id, { blob });
+      const image = new Image();
+      image.src = URL.createObjectURL(blob);
+      try {
+        await image.decode();
+      } finally {
+        URL.revokeObjectURL(image.src);
+      }
+      m.blob = blob;
     } catch (err) {
-      failed++;
-      console.warn('[backup] фото не скачалось:', m.id, err.message);
+      if (err.status === 401) throw err;
+      throw new RestoreError(`Не удалось загрузить или открыть фото ${done + 1} из ${dump.photos.length}.`);
     }
     done++;
-    onProgress?.({ phase: 'photos', done, total: metas.length });
   }
-  return { failedPhotos: failed };
+  onProgress?.({ phase: 'db' });
+  const current = await db.wines.count();
+  if (!dump.wines.length && current) throw new RestoreError('В копии нет вин.');
+  if (confirmReplace && !confirmReplace(current, dump.wines.length, dump.tastings.length, done)) {
+    return { cancelled: true };
+  }
+  await db.transaction('rw', db.tables, async () => {
+    if ((await db.wines.count()) !== current) {
+      throw new RestoreError('Коллекция изменилась. Повтори попытку.');
+    }
+    for (const t of TABLES) {
+      await db.table(t).clear();
+      if (dump[t].length) await db.table(t).bulkAdd(dump[t]);
+    }
+  });
+  return { failedPhotos: 0 };
 }
 
 // Автобэкап при запуске: токен есть, онлайн, последний успешный > 24 ч назад
@@ -141,7 +209,7 @@ export async function maybeAutoBackup() {
   if (!token || navigator.onLine === false) return;
   const st = await readStatus();
   const fresh =
-    st?.at && st.status !== 'error' && Date.now() - new Date(st.at).getTime() < 24 * 3600_000;
+    st?.at && st.status === 'ok' && Date.now() - new Date(st.at).getTime() < 24 * 3600_000;
   if (fresh) return;
   try {
     console.debug('[backup] автобэкап…');

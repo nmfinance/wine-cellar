@@ -15,6 +15,9 @@ export default defineConfig({
       // (P21), а не молча при следующем открытии
       registerType: 'prompt',
       workbox: {
+        // Первая установка должна взять открытую вкладку под управление без перезагрузки.
+        // Для обновлений сохраняем ожидание подтверждения (skipWaiting выключен).
+        clientsClaim: true,
         // включая favicon.svg, apple-touch-icon и локальные стили карты (P21.11)
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest,json}'],
       },
