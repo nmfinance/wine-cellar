@@ -8,7 +8,7 @@ import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/bac
 import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
-import { applyGeoPatch, auditKey, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
+import { applyGeoPatch, auditKey, legacyKey, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
 
 const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
@@ -34,15 +34,17 @@ export default function BackupScreen() {
 
   const status = useLiveQuery(async () => (await db.meta.get('backupStatus'))?.value ?? null);
   const audit = useLiveQuery(async () => (await db.meta.get(auditKey))?.value);
+  const legacy = useLiveQuery(async () => (await db.meta.get(legacyKey))?.value);
   const syncFailure = useSyncExternalStore(subscribeGeoFailure, getGeoFailure);
   const [manualMessage, setGeoMessage] = useState('');
   const geoMessage = busy?.phase === 'geo' ? '' : manualMessage || (!audit && syncFailure);
-  const manageGeo = async (file = null) => {
-    if (busy || (audit && !window.confirm('Вернуть прежние координаты? Ручные правки сохранятся.'))) return;
+  const manageGeo = async (file = null, undoLegacy = false) => {
+    if (busy || ((audit || undoLegacy) && !window.confirm('Вернуть прежние координаты? Ручные правки сохранятся.'))) return;
     setBusy({ phase: 'geo' });
     setGeoMessage('');
     try {
-      if (audit) await undoGeoPatch();
+      if (undoLegacy) await undoGeoPatch(legacyKey);
+      else if (audit) await undoGeoPatch();
       else {
         if (file && file.size > 65536) throw new Error('invalid-geo-file');
         const result = file ? await applyGeoPatch(await file.arrayBuffer()) : await syncGeoPatch();
@@ -143,7 +145,7 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
-      <p className="text-xs text-stone-500">Версия P23.2</p>
+      <p className="text-xs text-stone-500">Версия P23.3</p>
       {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
       {restoreError && (
         <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">
@@ -264,9 +266,9 @@ export default function BackupScreen() {
         </>
       )}
 
-      {(audit || token) && (
+      {(audit || legacy || token) && (
         <details className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
-          <summary className="cursor-pointer font-semibold">История исправлений · P23.1</summary>
+          <summary className="cursor-pointer font-semibold">История исправлений · P23.3</summary>
           <a className="block text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
           {audit?.undone ? <p>Отмена выполнена. Восстановлено точек — {audit.restored}.</p> : (
             <>
@@ -279,7 +281,7 @@ export default function BackupScreen() {
               </button>
               {!audit && (geoMessage || !online) && (
                 <label className="block py-2 underline">
-                  Выбрать winery-geo-p231.json на устройстве
+                  Выбрать winery-geo-p233.json на устройстве
                   <input type="file" className="sr-only" disabled={!!busy} accept=".json,application/json"
                     onChange={event => {
                       const file = event.target.files?.[0];
@@ -289,6 +291,11 @@ export default function BackupScreen() {
                 </label>
               )}
             </>
+          )}
+          {legacy && (!audit || audit.undone) && (
+            legacy.undone ? <p>Исправления P23.1 отменены.</p> :
+              <button onClick={() => manageGeo(null, true)} disabled={!!busy}
+                className="block py-2 text-wine-600 dark:text-wine-400">Отменить исправления P23.1</button>
           )}
         </details>
       )}
