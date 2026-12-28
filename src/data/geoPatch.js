@@ -1,5 +1,5 @@
 import { db } from '../db.js';
-import { downloadFile, getToken } from '../api/yadisk.js';
+import { downloadFile, getToken, retryable } from '../api/yadisk.js';
 
 // Сами точки и ключи записей хранятся только в папке приложения владельца.
 export const auditKey = 'wineryGeo:P23.1';
@@ -11,7 +11,7 @@ const matches = (w, values) => w && Object.entries(values).every(([k, v]) => w[k
 export async function applyGeoPatch(bytes) {
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   if (Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== digest) {
-    throw new Error('Файл координат отличается от проверенного');
+    throw new Error('invalid-geo-file');
   }
   const { version, changes } = JSON.parse(new TextDecoder().decode(bytes));
   if (version !== 'P23.1' || !changes.length) throw new Error('Неизвестная версия координат');
@@ -57,14 +57,47 @@ export async function undoGeoPatch() {
   });
 }
 
+export function geoError(err) {
+  if (err.status === 401) return 'Подключи Яндекс.Диск заново (401).';
+  if (err.status === 404) return 'В папке приложения не найден winery-geo-p231.json (404).';
+  if (err.status) return `Диск не отдал файл координат (код ${err.status}).`;
+  if (err.message === 'invalid-geo-file') return 'Файл отличается от проверенного. Координаты не изменены.';
+  if (err.message === 'missing-link') return 'Диск не вернул ссылку для скачивания.';
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'Истекло время ожидания файла с Диска.';
+  if (err.name === 'QuotaExceededError') return 'На устройстве недостаточно места для записи точек.';
+  if (err instanceof TypeError && !err.local) return 'Не удалось скачать файл с Диска. Проверь соединение.';
+  return `Не удалось обработать координаты на устройстве (${err.name}).`;
+}
+
 let running;
+let lastFailure = '';
+export const getGeoFailure = () => lastFailure;
+export function subscribeGeoFailure(listener) {
+  window.addEventListener('geo-sync-error', listener);
+  return () => window.removeEventListener('geo-sync-error', listener);
+}
 export function syncGeoPatch() {
   if (running) return running;
   running = (async () => {
     const token = getToken();
     if (!token || !navigator.onLine || await db.meta.get(auditKey) || !(await db.wineries.count())) return;
-    const file = await downloadFile(token, 'app:/winery-geo-p231.json');
-    return applyGeoPatch(await file.arrayBuffer());
-  })().finally(() => { running = null; });
+    let bytes;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const file = await downloadFile(token, 'app:/winery-geo-p231.json', 15000);
+        bytes = await file.arrayBuffer();
+        break;
+      } catch (err) {
+        if (attempt || !navigator.onLine || !(retryable(err) || err.status === 403)) throw err;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+    }
+    if (getToken() !== token) return;
+    return applyGeoPatch(bytes).catch(err => { err.local = true; throw err; });
+  })().catch(err => {
+    lastFailure = geoError(err);
+    window.dispatchEvent(new Event('geo-sync-error'));
+    throw err;
+  }).finally(() => { running = null; });
   return running;
 }

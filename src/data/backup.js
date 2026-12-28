@@ -27,10 +27,16 @@ async function uploadPhoto(token, photo) {
       await yd.uploadFile(token, path, photo.blob);
       return;
     } catch (err) {
-      const transient = err.name === 'TimeoutError' || err instanceof TypeError ||
-        [408, 500, 502, 503, 504].includes(err.status);
-      if (!transient || attempt >= 1 || !navigator.onLine) throw err;
-      await new Promise(resolve => setTimeout(resolve, 1200));
+      if (!yd.retryable(err) || !navigator.onLine) throw err;
+      if (err.status === 423 || !err.status) {
+        try {
+          if (await yd.matchesPhoto(token, path, photo.blob)) return;
+        } catch (check) {
+          if (check.status === 401) throw check;
+        }
+      }
+      if (attempt >= 2) throw err;
+      await new Promise(resolve => setTimeout(resolve, attempt ? 4500 : 1500));
     }
   }
 }
@@ -83,7 +89,15 @@ async function writeStatus(value) {
   await db.meta.put({ key: 'backupStatus', value });
 }
 
-export async function runBackup(token, onProgress = null) {
+let activeBackup;
+export function runBackup(token, onProgress = null) {
+  if (!activeBackup) {
+    activeBackup = performBackup(token, onProgress).finally(() => { activeBackup = null; });
+  }
+  return activeBackup;
+}
+
+async function performBackup(token, onProgress) {
   // 1. дамп базы без блобов
   const dump = {};
   await db.transaction('r', db.tables, async () => {
@@ -111,12 +125,19 @@ export async function runBackup(token, onProgress = null) {
   // 2. фото, которых ещё нет в индексе
   await yd.mkdir(token, 'app:/photos').catch(() => {});
   let indexed = [];
-  try {
-    indexed = await (await yd.downloadFile(token, 'app:/photos-index.json')).json();
-  } catch {
-    // индекса ещё нет — первая заливка
+  for (let attempt = 0; ; attempt++) {
+    try {
+      indexed = await (await yd.downloadFile(token, 'app:/photos-index.json', 15000)).json();
+      break;
+    } catch (err) {
+      // При сбое чтения нельзя перезаписывать все фото и терять старый индекс.
+      if (err.status === 404) break;
+      if (attempt || !yd.retryable(err) || !navigator.onLine) throw err;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
   }
-  const indexSet = new Set(Array.isArray(indexed) ? indexed : []);
+  if (!Array.isArray(indexed)) throw new Error('Некорректный индекс фото');
+  const indexSet = new Set(indexed);
   const toUpload = photos.filter(p => !indexSet.has(p.id));
   const failures = [];
   let done = 0;
@@ -127,6 +148,7 @@ export async function runBackup(token, onProgress = null) {
     } catch (err) {
       if (err.status === 401) throw err;
       const reason = err.message === 'missing-local' ? 'нет файла на устройстве и Диске'
+        : err.status === 423 ? 'файл временно занят на Диске (423)'
         : err.status === 507 ? 'нет места на Диске'
         : err.status ? `ошибка Диска ${err.status}`
         : err.name === 'TimeoutError' ? 'истекло время ожидания' : 'ошибка передачи';

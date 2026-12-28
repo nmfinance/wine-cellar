@@ -33,10 +33,11 @@ async function call(token, path, { method = 'GET' } = {}) {
   const res = await fetch(`${API}${path}`, {
     method,
     headers: { Authorization: `OAuth ${token}` },
+    cache: 'no-store',
     signal: AbortSignal.timeout(30_000),
   });
   if (res.status === 401) throw new DiskError(401, 'unauthorized');
-  if (!res.ok && res.status !== 409) {
+  if (!res.ok && !(res.status === 409 && method === 'PUT')) {
     // 409 «уже существует» для mkdir — не ошибка, разбирает вызывающий
     throw new DiskError(res.status, `disk ${res.status}`);
   }
@@ -63,10 +64,23 @@ export async function uploadFile(token, path, blob) {
   }
 }
 
-export async function downloadFile(token, path) {
+export const retryable = err => err.name === 'TimeoutError' || err.name === 'AbortError' ||
+  err instanceof TypeError || [408, 423, 429, 500, 502, 503, 504].includes(err.status);
+
+// После таймаута сервер мог уже принять файл. Не подтверждать его по одному имени.
+export async function matchesPhoto(token, path, blob) {
+  const res = await call(token, `/resources?path=${encodeURIComponent(path)}&fields=size,sha256`);
+  const { size, sha256 } = await res.json();
+  if (!sha256 || size !== blob.size) return false;
+  const digest = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('') === sha256.toLowerCase();
+}
+
+export async function downloadFile(token, path, timeout = 120_000) {
   const res = await call(token, `/resources/download?path=${encodeURIComponent(path)}`);
   const { href } = await res.json();
-  const file = await fetch(href, { signal: AbortSignal.timeout(120_000) });
+  if (!href) throw new Error('missing-link');
+  const file = await fetch(href, { cache: 'no-store', signal: AbortSignal.timeout(timeout) });
   if (!file.ok) throw new DiskError(file.status, `download ${file.status}`);
   return file;
 }

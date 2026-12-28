@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, CloudUpload, RefreshCw } from 'lucide-react';
@@ -8,7 +8,7 @@ import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/bac
 import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
-import { auditKey, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
+import { applyGeoPatch, auditKey, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
 
 const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
@@ -34,17 +34,23 @@ export default function BackupScreen() {
 
   const status = useLiveQuery(async () => (await db.meta.get('backupStatus'))?.value ?? null);
   const audit = useLiveQuery(async () => (await db.meta.get(auditKey))?.value);
-  const manageGeo = async () => {
+  const syncFailure = useSyncExternalStore(subscribeGeoFailure, getGeoFailure);
+  const [manualMessage, setGeoMessage] = useState('');
+  const geoMessage = busy?.phase === 'geo' ? '' : manualMessage || (!audit && syncFailure);
+  const manageGeo = async (file = null) => {
     if (busy || (audit && !window.confirm('Вернуть прежние координаты? Ручные правки сохранятся.'))) return;
     setBusy({ phase: 'geo' });
+    setGeoMessage('');
     try {
       if (audit) await undoGeoPatch();
       else {
-        const result = await syncGeoPatch();
-        if (!result || result.moved + result.pending + result.relabeled === 0) setToast('Нет совпадающих записей');
+        if (file && file.size > 65536) throw new Error('invalid-geo-file');
+        const result = file ? await applyGeoPatch(await file.arrayBuffer()) : await syncGeoPatch();
+        if (!result || result.moved + result.pending + result.relabeled === 0) setGeoMessage('Нет совпадающих записей');
       }
-    } catch {
-      setToast('Не удалось обновить точки. Попробуй позже.');
+    } catch (err) {
+      if (err.status === 401) setExpired(true);
+      setGeoMessage(geoError(err));
     } finally { setBusy(null); }
   };
   const photoErrors = useLiveQuery(async () => {
@@ -206,7 +212,7 @@ export default function BackupScreen() {
               disabled={!!busy || !online}
               className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-wine-600 py-2.5 text-sm font-medium text-white disabled:opacity-60 dark:bg-wine-400 dark:text-stone-950"
             >
-              {busy ? (
+              {busy && busy.phase !== 'geo' ? (
                 <>
                   <RefreshCw className="size-4 animate-spin" /> {progressText(busy)}
                 </>
@@ -256,15 +262,27 @@ export default function BackupScreen() {
       {(audit || token) && (
         <section className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
           <h2 className="font-semibold">Координаты виноделен · P23.1</h2>
-          <a className="text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
+          <a className="block text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
           {audit?.undone ? <p>Отмена выполнена. Восстановлено точек — {audit.restored}.</p> : (
             <>
               {audit && <p className="mt-1">Обновлено точек — {audit.moved}. Уточнена точность — {audit.relabeled}.
                 {' '}Скрыто до проверки — {audit.pending}. Пропущено — {audit.skipped}.</p>}
-              <button onClick={manageGeo} disabled={!!busy || (!audit && !online)}
+              {geoMessage && <p role="status" className="mt-2 text-amber-700 dark:text-amber-400">{geoMessage}</p>}
+              <button onClick={() => manageGeo()} disabled={!!busy || (!audit && !online)}
                 className="mt-2 py-2 font-medium text-wine-600 disabled:opacity-50 dark:text-wine-400">
-                {audit ? 'Отменить исправления точек' : 'Проверить поправки на Диске'}
+                {busy?.phase === 'geo' ? 'Обработка…' : audit ? 'Отменить исправления точек' : 'Проверить поправки на Диске'}
               </button>
+              {!audit && (geoMessage || !online) && (
+                <label className="block py-2 underline">
+                  Выбрать winery-geo-p231.json на устройстве
+                  <input type="file" className="sr-only" disabled={!!busy} accept=".json,application/json"
+                    onChange={event => {
+                      const file = event.target.files?.[0];
+                      event.target.value = '';
+                      if (file) manageGeo(file);
+                    }} />
+                </label>
+              )}
             </>
           )}
         </section>

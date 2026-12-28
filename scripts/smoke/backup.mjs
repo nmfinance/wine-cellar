@@ -2,6 +2,7 @@ import { chromium } from 'playwright-core'
 import { preview } from 'vite'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
 const server = await preview({ preview: { host: '127.0.0.1', port: 4193, strictPort: true } })
@@ -24,6 +25,10 @@ try {
     const path = url.searchParams.get('path')
     if (req.url().startsWith(base)) return route.continue()
     if (url.hostname === 'cloud-api.yandex.net') {
+      if (url.searchParams.has('fields') && files.has(path)) {
+        const data = files.get(path)
+        return route.fulfill({ json:{size:data.length,sha256:createHash('sha256').update(data).digest('hex')} })
+      }
       if (/\/(upload|download)$/.test(url.pathname)) {
         return route.fulfill({ json: { href: base + '../files?path=' + encodeURIComponent(path) } })
       }
@@ -32,6 +37,11 @@ try {
     if (url.origin !== new URL(base).origin || url.pathname !== '/files') return route.abort()
     if (req.method() === 'PUT') {
       attempts.set(path, (attempts.get(path) ?? 0) + 1)
+      if (path.endsWith('/pic5.jpg') && attempts.get(path) === 1) return route.fulfill({status:423})
+      if (path.endsWith('/pic6.jpg') && attempts.get(path) === 1) {
+        files.set(path, req.postDataBuffer())
+        return route.fulfill({status:423})
+      }
       if (broken && path.includes('/broken')) return route.fulfill({ status:403 })
       if (path.endsWith('/slow.jpg') && attempts.get(path) === 1) return route.fulfill({ status:503 })
       files.set(path, req.postDataBuffer())
@@ -165,6 +175,9 @@ try {
   assert.deepEqual(partial.wines,original.wines)
   assert.deepEqual(full(),prior)
   assert.equal(attempts.get('app:/photos/slow.jpg'),2)
+  assert.equal(attempts.get('app:/photos/pic5.jpg'),2)
+  assert.equal(attempts.get('app:/photos/pic6.jpg'),1)
+  console.log('423 retry and already stored photo verified OK')
   // The shared index also keeps images from older snapshots.
   const uploaded = () => {
     const index = new Set(JSON.parse(files.get('app:/photos-index.json')))
