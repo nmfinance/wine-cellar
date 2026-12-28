@@ -1,6 +1,5 @@
 import { db } from '../db.js';
-import { normalizeName } from './normalize.js';
-import { ensureWineryGeo } from './wineries.js';
+import { queueWine } from './wineries.js';
 import { askScoreOpinion } from '../api/ai.js';
 import { pluralize } from '../utils/plural.js';
 
@@ -12,46 +11,6 @@ export function totalOf(scores) {
   const { appearance = 0, nose = 0, taste = 0, finish = 0, overall = 0 } = scores ?? {};
   return round1(appearance + nose + taste + finish + overall);
 }
-
-// Винодельня создаётся ЛЕНИВО — при первой дегустации её вина.
-// Пока только запись + wineryId; геокодинг и S2-справка подключатся в P17.
-export async function ensureWinery(wine) {
-  if (!wine?.wineryName) return null;
-  if (wine.wineryId) return db.wineries.get(wine.wineryId);
-
-  const nameNormalized = normalizeName(wine.wineryName);
-  let winery = await db.wineries.where('nameNormalized').equals(nameNormalized).first();
-  if (!winery) {
-    const ts = now();
-    winery = {
-      id: crypto.randomUUID(),
-      name: wine.wineryName,
-      nameNormalized,
-      region: wine.region ?? null,
-      country: wine.country ?? null,
-      lat: null,
-      lng: null,
-      geoStatus: 'manual_needed',
-      aiSummary: null,
-      known: false,
-      createdAt: ts,
-      updatedAt: ts,
-    };
-    await db.wineries.add(winery);
-  }
-  await db.wines.update(wine.id, { wineryId: winery.id, updatedAt: now() });
-  return winery;
-}
-
-const isFirstWineryTasting = async (wineryId, excludeTastingId) => {
-  const wineIds = (await db.wines.filter((w) => w.wineryId === wineryId).toArray()).map(
-    (w) => w.id
-  );
-  const count = await db.tastings
-    .filter((t) => wineIds.includes(t.wineId) && t.id !== excludeTastingId)
-    .count();
-  return count === 0;
-};
 
 export async function addTasting(wineId, data) {
   const ts = now();
@@ -79,19 +38,7 @@ export async function addTasting(wineId, data) {
   await db.tastings.add(tasting);
 
   const wine = await db.wines.get(wineId);
-  if (wine) {
-    const winery = await ensureWinery(wine);
-    // гео-фаза (P17): первая дегустация вин винодельни → координаты,
-    // асинхронно — переход в карточку не ждёт Nominatim
-    if (winery && winery.lat == null) {
-      isFirstWineryTasting(winery.id, tasting.id).then((first) => {
-        // первая — всегда; повторные — если геокодинг отложен или не пробовался
-        if (first || winery.needsGeocode || !winery.geoTriedAt) {
-          ensureWineryGeo(winery.id).catch((e) => console.warn('[geo] не удалось:', e));
-        }
-      });
-    }
-  }
+  if (wine) await queueWine(wine);
   return tasting;
 }
 

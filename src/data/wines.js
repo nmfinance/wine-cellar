@@ -1,6 +1,8 @@
 import { db } from '../db.js';
 import { matchesQuery, normalizeName } from './normalize.js';
 
+import { queueWine } from './wineries.js';
+
 const now = () => new Date().toISOString();
 
 export function listByStatus(status) {
@@ -121,7 +123,10 @@ export async function addWine(data) {
 }
 
 export async function updateWine(id, patch) {
-  await db.wines.update(id, { ...patch, updatedAt: now() });
+  const before = await db.wines.get(id);
+  const relink = before && ['wineryName','country'].some(k => k in patch && before[k] !== patch[k]);
+  await db.wines.update(id, { ...patch, ...(relink ? { wineryId: null, productionAddress: null, bottlingAddress: null } : {}), updatedAt: now() });
+  if (relink) await queueWine(await db.wines.get(id));
   return db.wines.get(id);
 }
 
@@ -162,5 +167,6 @@ export async function moveTo(id, status) {
     patch.historyAt = null;
   }
   await db.wines.update(id, patch);
+  if (status !== 'wishlist') await queueWine(await db.wines.get(id));
   return db.wines.get(id);
 }

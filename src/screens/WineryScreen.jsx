@@ -3,14 +3,16 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
-import { refineWineryGeo, refreshWineryInfo } from '../data/wineries.js';
-import Toast from '../components/Toast.jsx';
+import { refreshWineryInfo } from '../data/wineries.js';
+import WineryPhoto from '../components/WineryPhoto.jsx';
+import PlaceEditor from '../components/PlaceEditor.jsx';
+import { onMap, hasPoint } from '../data/mapWines.js';
 import { getScoreMode, wineScore } from '../data/settings.js';
 import { POSITIONING_LABEL } from '../components/WineryBlock.jsx';
 import { scoreBadgeClasses } from '../theme.js';
 import { usePageTitle } from '../utils/title.js';
 
-// P22: паспорт винодельни — плотный дата-лист без фото-героя.
+// Паспорт проекта
 // Честность > полнота: пустое поле не рендерится вообще (ни прочерков,
 // ни подписей-сирот), пустая секция скрыта целиком.
 
@@ -132,10 +134,7 @@ export default function WineryScreen() {
   const navigate = useNavigate();
   const [geekOpen, setGeekOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [geoBusy, setGeoBusy] = useState(false);
-  const [geoFail, setGeoFail] = useState(null); // список неудачных попыток
-  const [toast, setToast] = useState(null);
-
+  const [later, setLater] = useState(false);
   const winery = useLiveQuery(() => db.wineries.get(id).then((w) => w ?? null), [id]);
   usePageTitle(winery?.name ?? null);
 
@@ -170,22 +169,7 @@ export default function WineryScreen() {
     }
   };
 
-  // P22.3: «Уточнить геоданные» — S7-кандидаты → каскад Nominatim
-  const refineGeo = async () => {
-    setGeoBusy(true);
-    setGeoFail(null);
-    try {
-      const r = await refineWineryGeo(winery.id);
-      if (r.ok) setToast(`Найдено: ${r.matched}`);
-      else setGeoFail({ attempts: r.attempts ?? [], unknown: r.unknown === true });
-    } finally {
-      setGeoBusy(false);
-    }
-  };
-  const geoOnMap = winery.lat != null && winery.lng != null;
-  const reviewed = winery.geoAudit || winery.geoStatus === 'manual';
-  const GEO_STATUS_RU = { ok: 'точное', approximate: 'приблизительное', manual: 'вручную' };
-
+  const visible = myWines?.some(w => onMap(w, w.myScore != null));
   // сопоставление вин хозяйства с винами пользователя (по нормализованному вхождению)
   const userMatch = (passportWine) => {
     const nm = String(passportWine.name ?? '').toLowerCase();
@@ -220,6 +204,7 @@ export default function WineryScreen() {
 
       {/* Уровень 0: шапка */}
       <div className="px-4">
+        <p className="mb-1 text-xs tracking-wide text-stone-500">ПАСПОРТ ПРОЕКТА</p>
         <h1 className="text-xl leading-snug font-semibold">{winery.name}</h1>
         {(idn.appellation_zone ?? winery.regionNote) && (
           <p className="mt-0.5 text-sm text-stone-500 dark:text-stone-400">
@@ -229,6 +214,7 @@ export default function WineryScreen() {
         {foundedLine && (
           <p className="mt-0.5 text-[13px] tabular-nums text-stone-500 dark:text-stone-400">{foundedLine}</p>
         )}
+        <WineryPhoto key={id} winery={winery} />
         {idn.one_liner && (
           <p className="mt-1.5 text-sm text-stone-600 italic dark:text-stone-300">{idn.one_liner}</p>
         )}
@@ -281,65 +267,12 @@ export default function WineryScreen() {
         )}
       </div>
 
-      {/* P22.3: гео-строка + «Уточнить геоданные» */}
-      <div className="mx-4 mt-3 rounded-xl bg-white p-3 dark:bg-stone-900">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            {geoOnMap && !myWines?.some(w => w.myScore != null) ? (
-              <span className="text-sm">Координаты есть · на карте после дегустации</span>
-            ) : geoOnMap ? (
-              <button
-                onClick={() => navigate('/map', { state: { wineryId: winery.id } })}
-                className="text-sm font-medium text-wine-600 dark:text-wine-400"
-              >
-                📍 На карте · {winery.geoAudit && winery.geoStatus === 'ok' ? 'проверено' : GEO_STATUS_RU[winery.geoStatus] ?? winery.geoStatus}
-              </button>
-            ) : (
-              <span className="text-sm text-stone-500 dark:text-stone-400">📍 Нет на карте</span>
-            )}
-            {winery.geoAudit && (
-              <p className="mt-1 text-xs text-stone-500 dark:text-stone-300">
-                {geoOnMap ? 'P23.1' : 'Нужна проверка адреса'} · {winery.geoAudit.label}
-              </p>
-            )}
-            {!reviewed && winery.geoTriedAt && (
-              <p className="text-[11px] text-stone-400 dark:text-stone-500">
-                пробовали: {new Date(winery.geoTriedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}
-                {winery.geoAttempts?.length ? `, ${winery.geoAttempts.length} вариант(а)` : ''}
-              </p>
-            )}
-          </div>
-          <button
-            onClick={reviewed ? () => navigate('/map', { state: {
-              placeWineryId: winery.id, initialPoint: geoOnMap ? [winery.lng, winery.lat] : null,
-            } }) : refineGeo}
-            disabled={geoBusy}
-            className={`shrink-0 rounded-lg px-3 py-2 text-[13px] font-medium disabled:opacity-50 ${
-              winery.geoStatus === 'manual_needed' && !geoOnMap
-                ? 'bg-wine-600 text-white dark:bg-wine-400 dark:text-stone-950'
-                : 'border border-stone-300 text-stone-600 dark:border-stone-600 dark:text-stone-300'
-            }`}
-          >
-            {reviewed ? 'Вручную' : geoBusy ? 'ищу…' : '📍 Уточнить геоданные'}
-          </button>
-        </div>
-        {geoFail && (
-          <div className="mt-2 rounded-lg bg-amber-50 p-2.5 dark:bg-amber-950">
-            <p className="text-[13px] text-amber-900 dark:text-amber-200">
-              {geoFail.unknown ? 'AI не знает это хозяйство — было бы нечестно ставить точку. Пробовали:' : 'Не нашлось по:'}
-            </p>
-            <ul className="mt-1 list-disc pl-4 text-[12px] text-amber-800 dark:text-amber-300">
-              {geoFail.attempts.length ? geoFail.attempts.map((a) => <li key={a}>{a}</li>) : <li>AI не дал кандидатов</li>}
-            </ul>
-            <button
-              onClick={() => navigate('/map', { state: { placeWineryId: winery.id } })}
-              className="mt-2 w-full rounded-lg bg-amber-600 py-2 text-[13px] font-medium text-white"
-            >
-              Поставить вручную
-            </button>
-          </div>
-        )}
-      </div>
+      {visible && <section className="mx-4 mt-3 rounded-xl bg-white px-3 py-2 dark:bg-stone-900">
+        {hasPoint(winery) && <button className="py-2 text-sm text-wine-600 dark:text-wine-400"
+          onClick={() => navigate('/map', { state: { wineryId: id } })}>Показать на карте</button>}
+        {later ? <button className="block p-2 text-sm" onClick={() => setLater(false)}>Уточнить место</button> :
+          <PlaceEditor key={id} winery={winery} onLater={() => setLater(true)} />}
+      </section>}
 
       {/* known_level=minimal → компактный вид */}
       {minimal && (
@@ -529,7 +462,7 @@ export default function WineryScreen() {
         <p className="mt-4 animate-pulse text-center text-sm text-stone-400">обновляю паспорт…</p>
       )}
 
-      <Toast message={toast} onDone={() => setToast(null)} />
+
     </div>
   );
 }

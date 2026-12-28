@@ -21,6 +21,8 @@ function s1ToInitialData(d) {
   return {
     name: d.name ?? '',
     wineryName: d.winery ?? '',
+    productionAddress: typeof d.production_address === 'string' ? d.production_address.trim() : null,
+    bottlingAddress: typeof d.bottling_address === 'string' ? d.bottling_address.trim() : null,
     year: typeof d.year === 'number' ? d.year : null,
     nvFlag: d.nv_flag === true,
     color: COLOR_MAP[String(d.color ?? '').toLowerCase()] ?? 'red',

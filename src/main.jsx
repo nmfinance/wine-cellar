@@ -36,7 +36,9 @@ db.open()
     // автобэкап на Яндекс.Диск (тихий, раз в сутки, только с токеном и онлайн)
     setTimeout(() => maybeAutoBackup(), 3000);
     // доборка геокодинга (отложенные офлайном + самолечение старых записей)
-    setTimeout(() => backfillGeocode().catch(() => {}), 5000);
+    const resumeGeo = () => backfillGeocode().catch(() => console.warn('[geo] повтор при запуске'));
+    window.addEventListener('online', resumeGeo);
+    setTimeout(resumeGeo, 5000);
     if (import.meta.env.DEV) {
       await seedIfEmpty();
       // консольный доступ для отладки: window.__db, window.__data

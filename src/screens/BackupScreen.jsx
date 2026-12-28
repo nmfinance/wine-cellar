@@ -143,7 +143,7 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
-      <p className="text-xs text-stone-500">Версия P23.1.2</p>
+      <p className="text-xs text-stone-500">Версия P23.2</p>
       {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
       {restoreError && (
         <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">
@@ -265,8 +265,8 @@ export default function BackupScreen() {
       )}
 
       {(audit || token) && (
-        <section className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
-          <h2 className="font-semibold">Координаты виноделен · P23.1</h2>
+        <details className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
+          <summary className="cursor-pointer font-semibold">История исправлений · P23.1</summary>
           <a className="block text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
           {audit?.undone ? <p>Отмена выполнена. Восстановлено точек — {audit.restored}.</p> : (
             <>
@@ -290,7 +290,7 @@ export default function BackupScreen() {
               )}
             </>
           )}
-        </section>
+        </details>
       )}
       <Toast message={toast} onDone={() => setToast(null)} />
     </div>

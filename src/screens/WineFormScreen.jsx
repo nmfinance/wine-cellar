@@ -250,6 +250,9 @@ export function WineForm({
             isCellar && f.rackId && f.shelf != null ? { rackId: f.rackId, shelf: f.shelf } : null,
           locationFreeText: isCellar ? f.locationFreeText.trim() || null : null,
           // наследие скана: AI-справка, confidence для жёлтых рамок, Vivino-матч
+          ...(initialData?.wineryName === data.wineryName && initialData.country === data.country ? {
+            productionAddress: initialData.productionAddress, bottlingAddress: initialData.bottlingAddress,
+          } : {}),
           ...(initialData?.aiReference ? { aiReference: initialData.aiReference } : {}),
           ...(confidence ? { confidence } : {}),
           ...(vivinoRef.current ? { vivino: vivinoRef.current } : {}),

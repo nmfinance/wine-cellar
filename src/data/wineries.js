@@ -1,21 +1,30 @@
 import { db } from '../db.js';
 import { normalizeName } from './normalize.js';
 import { askGeoCandidates, askWineryInfo } from '../api/ai.js';
-import { geocodeByCandidates, geocodeWinery } from '../api/geocode.js';
+import { geocodeWinery, countryCode, asPoint } from '../api/geocode.js';
+
+import { eligibleWines, hasPoint, trusted } from './mapWines.js';
 
 const now = () => new Date().toISOString();
 
-// Фаза 1 (P10.5): справка о винодельне при ПЕРВОМ появлении wineryName —
-// сохранение скана или создание вина. Таблица wineries = вечный кэш:
-// существующая запись S2 повторно не дёргает.
-// Фаза 2 (геокодинг, карта) — без изменений, на первой дегустации (P17).
 export async function ensureWineryInfo(wine) {
   if (!wine?.wineryName?.trim()) return null;
   const nameNormalized = normalizeName(wine.wineryName);
-  let winery = await db.wineries.where('nameNormalized').equals(nameNormalized).first();
-  if (!winery) {
+  const countryKey = c => countryCode(c) || normalizeName(c);
+  let created = false;
+  const winery = await db.transaction('rw', db.wines, db.wineries, async () => {
+    const current = await db.wines.get(wine.id);
+    if (!current || current.wineryName !== wine.wineryName || current.country !== wine.country) return;
+    const matches = await db.wineries.where('nameNormalized').equals(nameNormalized).toArray();
+    const match = matches.find(w => countryKey(w.country) === countryKey(wine.country) &&
+      (nameNormalized || w.name === wine.wineryName));
+    if (match) {
+      if (current.wineryId !== match.id) await db.wines.update(wine.id, { wineryId: match.id, updatedAt: now() });
+      return match;
+    }
+    created = true;
     const ts = now();
-    winery = {
+    const record = {
       id: crypto.randomUUID(),
       name: wine.wineryName,
       nameNormalized,
@@ -36,13 +45,13 @@ export async function ensureWineryInfo(wine) {
       createdAt: ts,
       updatedAt: ts,
     };
-    await db.wineries.add(winery);
-    // справка грузится асинхронно, сохранение вина не ждёт
-    fillWineryInfo(winery).catch((err) =>
-      console.error('[winery] справка не загрузилась:', err)
-    );
-  }
-  await db.wines.update(wine.id, { wineryId: winery.id, updatedAt: now() });
+    await db.wineries.add(record);
+    await db.wines.update(wine.id, { wineryId: record.id, updatedAt: now() });
+    return record;
+  });
+  if (!winery) return null;
+  if (created) fillWineryInfo(winery).catch(() => console.warn('[winery] нет справки'));
+  scheduleGeo(winery.id);
   return winery;
 }
 
@@ -84,116 +93,78 @@ async function fillWineryInfo(winery) {
   console.debug('[winery] паспорт v3 сохранён:', winery.name);
 }
 
-// Гео-фаза (P17): координаты при первой дегустации вин винодельни.
-// Успех → тост через событие; офлайн → needsGeocode для фоновой доборки.
-const locked = w => !w || w.geoAudit || w.geoStatus === 'manual';
+const locked = w => !w || w.geoAudit || w.geoStatus === 'manual' || trusted(w);
+const running = new Map();
 
-// Пока геокодер ждал сети, мог прийти аудит или пользовательская правка.
-function saveAutoGeo(id, patch) {
-  return db.transaction('rw', db.wineries, async () => {
-    if (locked(await db.wineries.get(id))) return false;
-    await db.wineries.update(id, patch);
-    return true;
-  });
-}
-
-export async function ensureWineryGeo(wineryId) {
-  const winery = await db.wineries.get(wineryId);
-  if (locked(winery) || winery.lat != null) return;
-  if (navigator.onLine === false) {
-    await saveAutoGeo(wineryId, { needsGeocode: true, updatedAt: now() });
-    console.debug('[geo] офлайн — отложено:', winery.name);
-    return;
-  }
-  const geo = await geocodeWinery(winery);
-  if (geo) {
-    const saved = await saveAutoGeo(wineryId, {
-      lat: geo.lat,
-      lng: geo.lng,
-      geoStatus: geo.precision,
-      needsGeocode: false,
-      geoTriedAt: now(),
-      updatedAt: now(),
-    });
-    if (!saved) return;
-    window.dispatchEvent(
-      new CustomEvent('winery-geocoded', { detail: { name: winery.name } })
-    );
-    return;
-  }
-  // P22.3: обычный каскад не дал — один раз пробуем S7-путь автоматически
-  if (!winery.geoS7Tried) {
-    if (!await saveAutoGeo(wineryId, { geoS7Tried: true, updatedAt: now() })) return;
-    const refined = await refineWineryGeo(wineryId);
-    if (refined.ok) return;
-  }
-  await saveAutoGeo(wineryId, {
-    geoStatus: 'manual_needed',
-    needsGeocode: false,
-    geoTriedAt: now(),
-    updatedAt: now(),
-  });
-}
-
-// P22.3: «Уточнить геоданные» — S7-кандидаты → каскад Nominatim.
-// Возврат { ok:true, matched, precision } | { ok:false, attempts }.
-export async function refineWineryGeo(wineryId) {
-  const winery = await db.wineries.get(wineryId);
-  if (locked(winery)) return { ok: false, attempts: [], protected: true };
-  const wineNames = (await db.wines.filter((w) => w.wineryId === wineryId).toArray()).map(
-    (w) => w.name
-  );
-  const res = await askGeoCandidates(winery, wineNames);
-  const candidates =
-    res.ok && Array.isArray(res.data?.candidates)
-      ? res.data.candidates.filter((c) => typeof c === 'string' && c.trim()).slice(0, 4)
-      : [];
-  // лог попыток — кнопка честно показывает, что и когда пробовали
-  if (!await saveAutoGeo(wineryId, {
-    geoTriedAt: now(),
-    geoAttempts: candidates,
-    updatedAt: now(),
-  })) return { ok: false, attempts: [], protected: true };
-  if (!candidates.length) return { ok: false, attempts: [], error: res.error ?? 'no_candidates' };
-  // AI не знает хозяйство → кандидаты только региональные; не выдаём центр
-  // региона за «уточнение» — честный диалог и ручная установка
-  if (res.data.known === false) return { ok: false, unknown: true, attempts: candidates };
-
-  const geo = await geocodeByCandidates(candidates, winery.country);
-  if (geo) {
-    const saved = await saveAutoGeo(wineryId, {
-      lat: geo.lat,
-      lng: geo.lng,
-      geoStatus: geo.precision,
-      needsGeocode: false,
-      updatedAt: now(),
-    });
-    if (!saved) return { ok: false, attempts: [], protected: true };
-    window.dispatchEvent(
-      new CustomEvent('winery-geocoded', { detail: { name: winery.name, matched: geo.matched } })
-    );
-    return { ok: true, matched: geo.matched, precision: geo.precision };
-  }
-  return { ok: false, attempts: candidates };
-}
-
-// Фоновая доборка при старте: отложенные (needsGeocode) + самолечение старых
-// записей без координат с дегустациями (если ещё не пробовали геокодить)
-export async function backfillGeocode() {
-  if (navigator.onLine === false) return;
-  const candidates = await db.wineries.filter((w) => !locked(w) && w.lat == null).toArray();
-  for (const winery of candidates) {
-    if (!winery.needsGeocode) {
-      if (winery.geoTriedAt) continue; // уже пробовали — не долбим Nominatim
-      const wineIds = (await db.wines.filter((x) => x.wineryId === winery.id).toArray()).map(
-        (x) => x.id
-      );
-      const tasted = await db.tastings.filter((t) => wineIds.includes(t.wineId)).count();
-      if (!tasted) continue;
+export async function confirmLocation(w, candidate) {
+  const point = candidate ? asPoint(candidate, candidate.display_name || candidate.name) : w;
+  if (!hasPoint(point)) throw new Error('invalid point');
+  await db.transaction('rw', db.wineries, async () => {
+    const current = await db.wineries.get(w.id);
+    if (!current || current.lat !== w.lat || current.lng !== w.lng || current.geoStatus !== w.geoStatus) {
+      throw new Error('changed');
     }
-    await ensureWineryGeo(winery.id);
+    await db.wineries.update(w.id, {
+      lat: point.lat, lng: point.lng, geoStatus: 'manual', geoAudit: undefined, needsGeocode: false,
+      geoSource: { ...point.geoSource, label: point.geoSource?.label || w.geoAudit?.label || w.region,
+        acceptedAt: now(), acceptedApproximation: !candidate }, updatedAt: now(),
+    });
+  });
+}
+
+async function locate(id) {
+  const w = await db.wineries.get(id);
+  if (locked(w)) return;
+  const wines = (await eligibleWines()).filter(x => x.wineryId === id);
+  if (!wines.length) return;
+  const inputs = JSON.stringify([...new Set(wines.map(x => x.productionAddress).filter(Boolean))].sort());
+  if (w.geoVersion === 2 && !w.needsGeocode && w.geoInputs === inputs) return;
+  const attempts = (w.geoRetries || 0) + 1;
+  let patch;
+  try {
+    if (!navigator.onLine) throw new Error('offline');
+    const point = await geocodeWinery(w, wines, askGeoCandidates);
+    patch = { geoVersion: 2, geoInputs: inputs, geoTriedAt: now(), needsGeocode: false, geoRetries: 0 };
+    if (point && (!hasPoint(w) || point.geoStatus === 'ok')) Object.assign(patch, point);
+    else patch.geoStatus = hasPoint(w) ? 'approximate' : 'manual_needed';
+  } catch {
+    patch = { needsGeocode: true, geoRetries: attempts, geoTriedAt: now() };
+  }
+  await db.transaction('rw', db.wineries, db.wines, db.tastings, async () => {
+    const current = await db.wineries.get(id);
+    if (locked(current) || !(await eligibleWines()).some(x => x.wineryId === id)) return;
+    await db.wineries.update(id, { ...patch, updatedAt: now() });
+  });
+  if (patch.needsGeocode && navigator.onLine && attempts < 3) {
+    setTimeout(() => scheduleGeo(id), attempts * 60000);
   }
 }
+
+function scheduleGeo(id) {
+  if (running.has(id)) return running.get(id);
+  const task = locate(id).catch(() => console.warn('[geo] повтор при запуске'))
+    .finally(() => running.delete(id));
+  running.set(id, task);
+  return task;
+}
+
+export async function backfillGeocode() {
+  if (!navigator.onLine) return;
+  const ids = new Set();
+  for (const wine of await eligibleWines()) {
+    if (wine.wineryId) ids.add(wine.wineryId);
+    else if (wine.wineryName?.trim()) await ensureWineryInfo(wine);
+  }
+  for (const id of ids) await scheduleGeo(id);
+}
+
+export async function queueWine(wine) {
+  if (!wine?.wineryName?.trim()) return;
+  if (!wine.wineryId || !await db.wineries.get(wine.wineryId)) await ensureWineryInfo(wine);
+  else scheduleGeo(wine.wineryId);
+}
+
+
 
 // «Обновить справку»: повторный S2 с перезаписью — дообогащение старых записей
 export async function refreshWineryInfo(wineryId) {

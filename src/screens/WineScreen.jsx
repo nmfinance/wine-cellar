@@ -26,7 +26,7 @@ import { usePageTitle } from '../utils/title.js';
 import { PLACEHOLDER_BY_COLOR, formatPrice, scoreBadgeClasses } from '../theme.js';
 import PhotoLightbox from '../components/PhotoLightbox.jsx';
 import Toast from '../components/Toast.jsx';
-import WineryBlock from '../components/WineryBlock.jsx';
+import { onMap } from '../data/mapWines.js';
 
 const COLOR_LABEL = { red: 'Красное', white: 'Белое', rose: 'Розовое', orange: 'Оранжевое' };
 const SWEET_LABEL = { dry: 'сухое', semidry: 'полусухое', semisweet: 'полусладкое', sweet: 'сладкое' };
@@ -360,13 +360,6 @@ export default function WineScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // «📍 {Винодельня} появилась на карте» — после фонового геокодинга
-  useEffect(() => {
-    const onGeo = (e) => setToast(`📍 ${e.detail.name} появилась на карте`);
-    window.addEventListener('winery-geocoded', onGeo);
-    return () => window.removeEventListener('winery-geocoded', onGeo);
-  }, []);
-
   const wine = useLiveQuery(() => db.wines.get(id).then((w) => w ?? null), [id]);
   usePageTitle(wine?.name ?? null);
   const scoreMode = useLiveQuery(getScoreMode) ?? 'last';
@@ -389,21 +382,6 @@ export default function WineScreen() {
     if (wine && !wine.aiDeep) ensureDeepInfo(wine);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wine?.id, wine?.aiDeep]);
-
-  // состояние винодельни для строки карты:
-  // point — есть точка; manual — дегустации есть, координат нет; none — иначе
-  const mapState = useLiveQuery(async () => {
-    if (!wine?.wineryId) return { mode: 'none' };
-    const w = await db.wineries.get(wine.wineryId);
-    if (!w) return { mode: 'none' };
-    const wineIds = (await db.wines.filter((x) => x.wineryId === w.id).toArray()).map((x) => x.id);
-    const tasted = await db.tastings.filter((t) => wineIds.includes(t.wineId)).count();
-    if (!tasted) return { mode: 'none' };
-    return w.lat != null && w.lng != null
-      ? { mode: 'point', wineryId: w.id }
-      : { mode: 'manual', wineryId: w.id };
-  }, [wine?.wineryId]);
-  const mapPointId = mapState?.mode === 'point' ? mapState.wineryId : null;
 
   const [vivinoRefreshing, setVivinoRefreshing] = useState(false);
 
@@ -814,41 +792,18 @@ export default function WineScreen() {
       {/* Глубже о вине (S6) */}
       <DeepBlock wine={wine} defaultOpen={!!scanBanner} />
 
-      {/* О винодельне (полная справка) */}
-      {wine.wineryId && <WineryBlock wineryId={wine.wineryId} defaultOpen={!!scanBanner} />}
-
-      {/* Винодельня на карте */}
-      {wine.wineryName &&
-        (mapPointId ? (
-          <button
-            onClick={() => navigate('/map', { state: { wineryId: mapPointId } })}
-            className="mx-4 mt-4 flex items-center gap-2 rounded-xl bg-white p-3 text-left dark:bg-stone-900"
-          >
-            <MapPin className="size-4 shrink-0 text-wine-600 dark:text-wine-400" />
-            <span className="min-w-0 flex-1 truncate text-sm">
-              {wine.wineryName} на карте виноделен
-            </span>
-            <ChevronRight className="size-4 shrink-0 text-stone-400" />
+      {wine.wineryId && (
+        <div className="mx-4 mt-4 rounded-xl bg-white px-3 dark:bg-stone-900">
+          <button className="flex w-full items-center justify-between py-3 text-left text-sm"
+            onClick={() => navigate('/winery/' + wine.wineryId)}>
+            Паспорт проекта · {wine.wineryName}<ChevronRight className="size-4 shrink-0" />
           </button>
-        ) : mapState?.mode === 'manual' ? (
-          <button
-            onClick={() => navigate('/map', { state: { placeWineryId: mapState.wineryId } })}
-            className="mx-4 mt-4 flex items-center gap-2 rounded-xl bg-white p-3 text-left dark:bg-stone-900"
-          >
-            <MapPin className="size-4 shrink-0 text-amber-500" />
-            <span className="min-w-0 flex-1 truncate text-sm">
-              📍 Не нашёл на карте ·{' '}
-              <span className="font-medium text-wine-600 dark:text-wine-400">Указать вручную</span>
-            </span>
-          </button>
-        ) : (
-          <div className="mx-4 mt-4 flex items-center gap-2 rounded-xl bg-white p-3 dark:bg-stone-900">
-            <MapPin className="size-4 shrink-0 text-stone-300 dark:text-stone-600" />
-            <span className="min-w-0 flex-1 truncate text-sm text-stone-400 dark:text-stone-500">
-              появится на карте после первой дегустации
-            </span>
-          </div>
-        ))}
+          {onMap(wine, tastings?.length) && <button className="flex items-center gap-2 pb-3 text-sm text-wine-600 dark:text-wine-400"
+            onClick={() => navigate('/map', { state: { wineryId: wine.wineryId } })}>
+            <MapPin className="size-4" /> На карте виноделен
+          </button>}
+        </div>
+      )}
 
       {/* Дегустации */}
       <div className="mx-4 mt-5 mb-2">
