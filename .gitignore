@@ -4,3 +4,9 @@ dev-dist/
 .env
 .env.deploy
 results/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env.local
+.env.*.local
+secrets.json
