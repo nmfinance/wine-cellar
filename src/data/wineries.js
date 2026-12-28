@@ -86,17 +86,28 @@ async function fillWineryInfo(winery) {
 
 // Гео-фаза (P17): координаты при первой дегустации вин винодельни.
 // Успех → тост через событие; офлайн → needsGeocode для фоновой доборки.
+const locked = w => !w || w.geoAudit || w.geoStatus === 'manual';
+
+// Пока геокодер ждал сети, мог прийти аудит или пользовательская правка.
+function saveAutoGeo(id, patch) {
+  return db.transaction('rw', db.wineries, async () => {
+    if (locked(await db.wineries.get(id))) return false;
+    await db.wineries.update(id, patch);
+    return true;
+  });
+}
+
 export async function ensureWineryGeo(wineryId) {
   const winery = await db.wineries.get(wineryId);
-  if (!winery || winery.lat != null) return;
+  if (locked(winery) || winery.lat != null) return;
   if (navigator.onLine === false) {
-    await db.wineries.update(wineryId, { needsGeocode: true, updatedAt: now() });
+    await saveAutoGeo(wineryId, { needsGeocode: true, updatedAt: now() });
     console.debug('[geo] офлайн — отложено:', winery.name);
     return;
   }
   const geo = await geocodeWinery(winery);
   if (geo) {
-    await db.wineries.update(wineryId, {
+    const saved = await saveAutoGeo(wineryId, {
       lat: geo.lat,
       lng: geo.lng,
       geoStatus: geo.precision,
@@ -104,7 +115,7 @@ export async function ensureWineryGeo(wineryId) {
       geoTriedAt: now(),
       updatedAt: now(),
     });
-    // ненавязчивый тост, если пользователь ещё в приложении
+    if (!saved) return;
     window.dispatchEvent(
       new CustomEvent('winery-geocoded', { detail: { name: winery.name } })
     );
@@ -112,11 +123,11 @@ export async function ensureWineryGeo(wineryId) {
   }
   // P22.3: обычный каскад не дал — один раз пробуем S7-путь автоматически
   if (!winery.geoS7Tried) {
-    await db.wineries.update(wineryId, { geoS7Tried: true, updatedAt: now() });
+    if (!await saveAutoGeo(wineryId, { geoS7Tried: true, updatedAt: now() })) return;
     const refined = await refineWineryGeo(wineryId);
     if (refined.ok) return;
   }
-  await db.wineries.update(wineryId, {
+  await saveAutoGeo(wineryId, {
     geoStatus: 'manual_needed',
     needsGeocode: false,
     geoTriedAt: now(),
@@ -128,7 +139,7 @@ export async function ensureWineryGeo(wineryId) {
 // Возврат { ok:true, matched, precision } | { ok:false, attempts }.
 export async function refineWineryGeo(wineryId) {
   const winery = await db.wineries.get(wineryId);
-  if (!winery) return { ok: false, attempts: [] };
+  if (locked(winery)) return { ok: false, attempts: [], protected: true };
   const wineNames = (await db.wines.filter((w) => w.wineryId === wineryId).toArray()).map(
     (w) => w.name
   );
@@ -138,11 +149,11 @@ export async function refineWineryGeo(wineryId) {
       ? res.data.candidates.filter((c) => typeof c === 'string' && c.trim()).slice(0, 4)
       : [];
   // лог попыток — кнопка честно показывает, что и когда пробовали
-  await db.wineries.update(wineryId, {
+  if (!await saveAutoGeo(wineryId, {
     geoTriedAt: now(),
     geoAttempts: candidates,
     updatedAt: now(),
-  });
+  })) return { ok: false, attempts: [], protected: true };
   if (!candidates.length) return { ok: false, attempts: [], error: res.error ?? 'no_candidates' };
   // AI не знает хозяйство → кандидаты только региональные; не выдаём центр
   // региона за «уточнение» — честный диалог и ручная установка
@@ -150,13 +161,14 @@ export async function refineWineryGeo(wineryId) {
 
   const geo = await geocodeByCandidates(candidates, winery.country);
   if (geo) {
-    await db.wineries.update(wineryId, {
+    const saved = await saveAutoGeo(wineryId, {
       lat: geo.lat,
       lng: geo.lng,
       geoStatus: geo.precision,
       needsGeocode: false,
       updatedAt: now(),
     });
+    if (!saved) return { ok: false, attempts: [], protected: true };
     window.dispatchEvent(
       new CustomEvent('winery-geocoded', { detail: { name: winery.name, matched: geo.matched } })
     );
@@ -169,7 +181,7 @@ export async function refineWineryGeo(wineryId) {
 // записей без координат с дегустациями (если ещё не пробовали геокодить)
 export async function backfillGeocode() {
   if (navigator.onLine === false) return;
-  const candidates = await db.wineries.filter((w) => w.lat == null).toArray();
+  const candidates = await db.wineries.filter((w) => !locked(w) && w.lat == null).toArray();
   for (const winery of candidates) {
     if (!winery.needsGeocode) {
       if (winery.geoTriedAt) continue; // уже пробовали — не долбим Nominatim

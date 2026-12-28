@@ -8,6 +8,7 @@ import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/bac
 import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
+import { auditKey, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
 
 const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
@@ -32,6 +33,20 @@ export default function BackupScreen() {
   const [, setTokenBump] = useState(0); // перерисовка после logout
 
   const status = useLiveQuery(async () => (await db.meta.get('backupStatus'))?.value ?? null);
+  const audit = useLiveQuery(async () => (await db.meta.get(auditKey))?.value);
+  const manageGeo = async () => {
+    if (busy || (audit && !window.confirm('Вернуть прежние координаты? Ручные правки сохранятся.'))) return;
+    setBusy({ phase: 'geo' });
+    try {
+      if (audit) await undoGeoPatch();
+      else {
+        const result = await syncGeoPatch();
+        if (!result || result.moved + result.pending + result.relabeled === 0) setToast('Нет совпадающих записей');
+      }
+    } catch {
+      setToast('Не удалось обновить точки. Попробуй позже.');
+    } finally { setBusy(null); }
+  };
   const photoErrors = useLiveQuery(async () => {
     if (status?.status !== 'partial' || !status.failures) return [];
     return Promise.all(status.failures.map(async ({ id, reason }) => {
@@ -238,6 +253,22 @@ export default function BackupScreen() {
         </>
       )}
 
+      {(audit || token) && (
+        <section className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
+          <h2 className="font-semibold">Координаты виноделен · P23.1</h2>
+          <a className="text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
+          {audit?.undone ? <p>Отмена выполнена. Восстановлено точек — {audit.restored}.</p> : (
+            <>
+              {audit && <p className="mt-1">Обновлено точек — {audit.moved}. Уточнена точность — {audit.relabeled}.
+                {' '}Скрыто до проверки — {audit.pending}. Пропущено — {audit.skipped}.</p>}
+              <button onClick={manageGeo} disabled={!!busy || (!audit && !online)}
+                className="mt-2 py-2 font-medium text-wine-600 disabled:opacity-50 dark:text-wine-400">
+                {audit ? 'Отменить исправления точек' : 'Проверить поправки на Диске'}
+              </button>
+            </>
+          )}
+        </section>
+      )}
       <Toast message={toast} onDone={() => setToast(null)} />
     </div>
   );

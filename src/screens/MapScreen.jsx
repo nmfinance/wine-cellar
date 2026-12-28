@@ -489,7 +489,7 @@ export default function MapScreen() {
     const target = location.state?.placeWineryId;
     if (!target || !mapReady || flownRef.current) return;
     flownRef.current = true;
-    startPlacing(target);
+    startPlacing(target, location.state?.initialPoint);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapReady, location.state?.placeWineryId]);
 
@@ -509,12 +509,13 @@ export default function MapScreen() {
   };
 
   // manual_needed из карточки вина: маркер в центре видимой области
-  const startPlacing = (wineryId) => {
+  const startPlacing = (wineryId, initialPoint) => {
     const map = mapRef.current;
     setRefining({ id: wineryId, mode: 'place' });
     const marker = new MapLibreMarker({ draggable: true, color: '#722F37' })
-      .setLngLat(map.getCenter())
+      .setLngLat(initialPoint || map.getCenter())
       .addTo(map);
+    if (initialPoint) map.easeTo({ center: initialPoint, zoom: 14 });
     markerRef.current = marker;
   };
 
@@ -527,6 +528,7 @@ export default function MapScreen() {
         lat,
         lng,
         geoStatus: 'manual',
+        geoAudit: undefined,
         needsGeocode: false,
         updatedAt: new Date().toISOString(),
       });
@@ -781,12 +783,19 @@ export default function MapScreen() {
                 onClick={startRefine}
                 className="mt-2 w-full rounded-lg bg-amber-100 px-3 py-2 text-left text-[13px] text-amber-800 dark:bg-amber-950 dark:text-amber-200"
               >
-                📍 Положение приблизительное (центр региона) ·{' '}
+                📍 Положение приблизительное ·{' '}
                 <span className="font-medium underline">Уточнить</span>
               </button>
             )}
 
-            {/* P22.3: переуточнение через S7 + Nominatim */}
+            {entry.winery.geoAudit || entry.winery.geoStatus === 'manual' ? (
+              <div className="mt-2 text-sm">
+                {entry.winery.geoAudit?.label || 'Установлено вручную'}
+                {entry.winery.geoStatus !== 'approximate' && (
+                  <button className="ml-2 underline" onClick={startRefine}>Переместить</button>
+                )}
+              </div>
+            ) : (
             <button
               onClick={async () => {
                 setToast('Ищу геоданные…');
@@ -803,6 +812,7 @@ export default function MapScreen() {
             >
               📍 Уточнить геоданные (AI + геокодер)
             </button>
+            )}
 
             <div className="mt-2.5 flex gap-2">
               <button

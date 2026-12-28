@@ -7,6 +7,7 @@ import { seedIfEmpty } from './data/seed.js';
 import { maybeAutoBackup } from './data/backup.js';
 import { backfillGeocode } from './data/wineries.js';
 import { initTheme } from './data/settings.js';
+import { syncGeoPatch } from './data/geoPatch.js';
 import './index.css';
 
 // ?debug=1 → мобильная панель DevTools (eruda) отдельным чанком, по требованию
@@ -29,6 +30,9 @@ db.open()
     console.debug(`[db] pogreb открыта, версия схемы ${db.verno}`);
     // тема из meta (или системная) — до первого рендера контента
     initTheme();
+    const checkGeo = () => syncGeoPatch().catch(() => console.warn('[geo] повтор при следующем запуске'));
+    checkGeo();
+    window.addEventListener('online', checkGeo);
     // автобэкап на Яндекс.Диск (тихий, раз в сутки, только с токеном и онлайн)
     setTimeout(() => maybeAutoBackup(), 3000);
     // доборка геокодинга (отложенные офлайном + самолечение старых записей)

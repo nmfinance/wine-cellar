@@ -182,7 +182,8 @@ export default function WineryScreen() {
       setGeoBusy(false);
     }
   };
-  const geoOnMap = winery.lat != null;
+  const geoOnMap = winery.lat != null && winery.lng != null;
+  const reviewed = winery.geoAudit || winery.geoStatus === 'manual';
   const GEO_STATUS_RU = { ok: 'точное', approximate: 'приблизительное', manual: 'вручную' };
 
   // сопоставление вин хозяйства с винами пользователя (по нормализованному вхождению)
@@ -284,17 +285,24 @@ export default function WineryScreen() {
       <div className="mx-4 mt-3 rounded-xl bg-white p-3 dark:bg-stone-900">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            {geoOnMap ? (
+            {geoOnMap && !myWines?.some(w => w.myScore != null) ? (
+              <span className="text-sm">Координаты есть · на карте после дегустации</span>
+            ) : geoOnMap ? (
               <button
                 onClick={() => navigate('/map', { state: { wineryId: winery.id } })}
                 className="text-sm font-medium text-wine-600 dark:text-wine-400"
               >
-                📍 На карте · {GEO_STATUS_RU[winery.geoStatus] ?? winery.geoStatus}
+                📍 На карте · {winery.geoAudit && winery.geoStatus === 'ok' ? 'проверено' : GEO_STATUS_RU[winery.geoStatus] ?? winery.geoStatus}
               </button>
             ) : (
               <span className="text-sm text-stone-500 dark:text-stone-400">📍 Нет на карте</span>
             )}
-            {winery.geoTriedAt && (
+            {winery.geoAudit && (
+              <p className="mt-1 text-xs text-stone-500 dark:text-stone-300">
+                {geoOnMap ? 'P23.1' : 'Нужна проверка адреса'} · {winery.geoAudit.label}
+              </p>
+            )}
+            {!reviewed && winery.geoTriedAt && (
               <p className="text-[11px] text-stone-400 dark:text-stone-500">
                 пробовали: {new Date(winery.geoTriedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}
                 {winery.geoAttempts?.length ? `, ${winery.geoAttempts.length} вариант(а)` : ''}
@@ -302,7 +310,9 @@ export default function WineryScreen() {
             )}
           </div>
           <button
-            onClick={refineGeo}
+            onClick={reviewed ? () => navigate('/map', { state: {
+              placeWineryId: winery.id, initialPoint: geoOnMap ? [winery.lng, winery.lat] : null,
+            } }) : refineGeo}
             disabled={geoBusy}
             className={`shrink-0 rounded-lg px-3 py-2 text-[13px] font-medium disabled:opacity-50 ${
               winery.geoStatus === 'manual_needed' && !geoOnMap
@@ -310,7 +320,7 @@ export default function WineryScreen() {
                 : 'border border-stone-300 text-stone-600 dark:border-stone-600 dark:text-stone-300'
             }`}
           >
-            {geoBusy ? 'ищу…' : '📍 Уточнить геоданные'}
+            {reviewed ? 'Вручную' : geoBusy ? 'ищу…' : '📍 Уточнить геоданные'}
           </button>
         </div>
         {geoFail && (
