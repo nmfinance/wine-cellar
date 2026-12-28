@@ -8,7 +8,7 @@ import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/bac
 import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
-import { applyGeoPatch, auditKey, legacyKey, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
+import { applyGeoPatch, auditKey, olderPatches, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
 
 const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
@@ -34,7 +34,10 @@ export default function BackupScreen() {
 
   const status = useLiveQuery(async () => (await db.meta.get('backupStatus'))?.value ?? null);
   const audit = useLiveQuery(async () => (await db.meta.get(auditKey))?.value);
-  const legacy = useLiveQuery(async () => (await db.meta.get(legacyKey))?.value);
+  const legacy = useLiveQuery(async () => {
+    const records = await db.meta.bulkGet(olderPatches.map(p => p.key));
+    return olderPatches.find((_, i) => records[i]?.value && !records[i].value.undone);
+  });
   const syncFailure = useSyncExternalStore(subscribeGeoFailure, getGeoFailure);
   const [manualMessage, setGeoMessage] = useState('');
   const geoMessage = busy?.phase === 'geo' ? '' : manualMessage || (!audit && syncFailure);
@@ -43,7 +46,7 @@ export default function BackupScreen() {
     setBusy({ phase: 'geo' });
     setGeoMessage('');
     try {
-      if (undoLegacy) await undoGeoPatch(legacyKey);
+      if (undoLegacy) await undoGeoPatch(legacy.key);
       else if (audit) await undoGeoPatch();
       else {
         if (file && file.size > 65536) throw new Error('invalid-geo-file');
@@ -145,7 +148,7 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
-      <p className="text-xs text-stone-500">Версия P23.3</p>
+      <p className="text-xs text-stone-500">Версия P23.4</p>
       {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
       {restoreError && (
         <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">
@@ -268,7 +271,7 @@ export default function BackupScreen() {
 
       {(audit || legacy || token) && (
         <details className="mt-4 rounded-xl bg-white p-4 text-sm dark:bg-stone-900">
-          <summary className="cursor-pointer font-semibold">История исправлений · P23.3</summary>
+          <summary className="cursor-pointer font-semibold">История исправлений · P23.4</summary>
           <a className="block text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
           {audit?.undone ? <p>Отмена выполнена. Восстановлено точек — {audit.restored}.</p> : (
             <>
@@ -281,7 +284,7 @@ export default function BackupScreen() {
               </button>
               {!audit && (geoMessage || !online) && (
                 <label className="block py-2 underline">
-                  Выбрать winery-geo-p233.json на устройстве
+                  Выбрать winery-geo-p234.json на устройстве
                   <input type="file" className="sr-only" disabled={!!busy} accept=".json,application/json"
                     onChange={event => {
                       const file = event.target.files?.[0];
@@ -293,9 +296,8 @@ export default function BackupScreen() {
             </>
           )}
           {legacy && (!audit || audit.undone) && (
-            legacy.undone ? <p>Исправления P23.1 отменены.</p> :
               <button onClick={() => manageGeo(null, true)} disabled={!!busy}
-                className="block py-2 text-wine-600 dark:text-wine-400">Отменить исправления P23.1</button>
+                className="block py-2 text-wine-600 dark:text-wine-400">Отменить исправления {legacy.version}</button>
           )}
         </details>
       )}
