@@ -1,5 +1,5 @@
 import { db } from '../db.js';
-import { downloadFile, getToken, retryable } from '../api/yadisk.js';
+import { diskMessage, downloadFile, getToken, retryable } from '../api/yadisk.js';
 
 // Сами точки и ключи записей хранятся только в папке приложения владельца.
 export const auditKey = 'wineryGeo:P23.1';
@@ -58,6 +58,7 @@ export async function undoGeoPatch() {
 }
 
 export function geoError(err) {
+  if (err.stage) return diskMessage(err);
   if (err.status === 401) return 'Подключи Яндекс.Диск заново (401).';
   if (err.status === 404) return 'В папке приложения не найден winery-geo-p231.json (404).';
   if (err.status) return `Диск не отдал файл координат (код ${err.status}).`;
@@ -84,7 +85,7 @@ export function syncGeoPatch() {
     let bytes;
     for (let attempt = 0; ; attempt++) {
       try {
-        const file = await downloadFile(token, 'app:/winery-geo-p231.json', 15000);
+        const file = await downloadFile(token, 'app:/winery-geo-p231.json', 15000, attempt > 0);
         bytes = await file.arrayBuffer();
         break;
       } catch (err) {

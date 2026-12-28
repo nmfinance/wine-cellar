@@ -10,7 +10,7 @@ const KEEP_BACKUPS = 5;
 
 export class RestoreError extends Error {}
 
-async function uploadPhoto(token, photo) {
+async function uploadPhoto(token, photo, overwrite = true) {
   const path = `app:/photos/${photo.id}.jpg`;
   if (!(photo.blob instanceof Blob) || !photo.blob.size) {
     // Потерянный индекс ещё не означает, что снимка нет на Диске.
@@ -24,7 +24,7 @@ async function uploadPhoto(token, photo) {
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      await yd.uploadFile(token, path, photo.blob);
+      await yd.uploadFile(token, path, photo.blob, overwrite);
       return;
     } catch (err) {
       if (!yd.retryable(err) || !navigator.onLine) throw err;
@@ -92,7 +92,11 @@ async function writeStatus(value) {
 let activeBackup;
 export function runBackup(token, onProgress = null) {
   if (!activeBackup) {
-    activeBackup = performBackup(token, onProgress).finally(() => { activeBackup = null; });
+    activeBackup = performBackup(token, onProgress).catch(async err => {
+      const previous = await readStatus();
+      await writeStatus({ ...previous, status: 'error', errorAt: now(), error: yd.diskMessage(err) });
+      throw err;
+    }).finally(() => { activeBackup = null; });
   }
   return activeBackup;
 }
@@ -125,15 +129,14 @@ async function performBackup(token, onProgress) {
   // 2. фото, которых ещё нет в индексе
   await yd.mkdir(token, 'app:/photos').catch(() => {});
   let indexed = [];
-  for (let attempt = 0; ; attempt++) {
-    try {
-      indexed = await (await yd.downloadFile(token, 'app:/photos-index.json', 15000)).json();
-      break;
-    } catch (err) {
-      // При сбое чтения нельзя перезаписывать все фото и терять старый индекс.
-      if (err.status === 404) break;
-      if (attempt || !yd.retryable(err) || !navigator.onLine) throw err;
-      await new Promise(resolve => setTimeout(resolve, 1500));
+  let listing;
+  try {
+    indexed = await (await yd.downloadFile(token, 'app:/photos-index.json', 15000)).json();
+  } catch (err) {
+    if (err.status !== 404 || err.transfer) {
+      if (err.status === 401 || !navigator.onLine) throw err;
+      onProgress?.({ phase: 'listing' });
+      listing = await yd.photoListing(token);
     }
   }
   if (!Array.isArray(indexed)) throw new Error('Некорректный индекс фото');
@@ -143,11 +146,19 @@ async function performBackup(token, onProgress) {
   let done = 0;
   for (const p of toUpload) {
     try {
-      await uploadPhoto(token, p);
+      const remote = listing?.get(`${p.id}.jpg`);
+      if (remote) {
+        if (!(p.blob instanceof Blob) || !p.blob.size || !await yd.matchesBlob(remote, p.blob)) {
+          throw new Error('unverified-photo');
+        }
+      } else {
+        await uploadPhoto(token, p, !listing);
+      }
       indexSet.add(p.id);
     } catch (err) {
       if (err.status === 401) throw err;
       const reason = err.message === 'missing-local' ? 'нет файла на устройстве и Диске'
+        : err.message === 'unverified-photo' ? 'не удалось подтвердить совпадение фото на Диске'
         : err.status === 423 ? 'файл временно занят на Диске (423)'
         : err.status === 507 ? 'нет места на Диске'
         : err.status ? `ошибка Диска ${err.status}`
@@ -164,7 +175,7 @@ async function performBackup(token, onProgress) {
       JSON.stringify({ ...dump, _partial: { at: now(), failures } }),
     ], { type: 'application/json' }));
   }
-  if (toUpload.length > failedPhotos) {
+  if (!listing && toUpload.length > failedPhotos) {
     await yd.uploadFile(
       token,
       'app:/photos-index.json',
@@ -274,11 +285,5 @@ export async function maybeAutoBackup() {
     console.debug('[backup] автобэкап готов');
   } catch (err) {
     console.warn('[backup] автобэкап не удался:', err.message);
-    await writeStatus({
-      ...(st ?? {}),
-      status: 'error',
-      error: err.status === 401 ? 'unauthorized' : String(err.message),
-      errorAt: now(),
-    });
   }
 }

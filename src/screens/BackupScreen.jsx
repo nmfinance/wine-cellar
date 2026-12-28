@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, CloudUpload, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
-import { authorize, getToken, logout } from '../api/yadisk.js';
+import { authorize, diskMessage, getToken, logout } from '../api/yadisk.js';
 import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/backup.js';
 import { useOnline } from '../components/OfflineBadge.jsx';
 import { pluralize } from '../utils/plural.js';
@@ -66,6 +66,7 @@ export default function BackupScreen() {
   const token = getToken();
 
   const progressText = (p) =>
+    p?.phase === 'listing' ? 'сверяю папку фото…' :
     p?.phase === 'photos' && p.total > 0 ? `фото ${p.done}/${p.total}` : 'база…';
 
   const backupNow = async () => {
@@ -85,7 +86,7 @@ export default function BackupScreen() {
       );
     } catch (err) {
       if (err.status === 401) setExpired(true);
-      else setToast('Бэкап не удался — попробуй позже');
+      else setToast(diskMessage(err));
     } finally {
       setBusy(null);
     }
@@ -142,6 +143,7 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
+      <p className="text-xs text-stone-500">Версия P23.1.2</p>
       {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
       {restoreError && (
         <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">
@@ -172,7 +174,9 @@ export default function BackupScreen() {
       ) : (
         <>
           <div className="mt-4 rounded-xl bg-white p-4 dark:bg-stone-900">
-            {status?.at ? (
+            {status?.status === 'error' ? (
+              <p className="text-sm">Неудачная попытка: {fmtDateTime(status.errorAt)}</p>
+            ) : status?.at ? (
               <p className="text-sm">
                 {status.status === 'partial' ? 'Последняя попытка' : 'Последний бэкап'}: {fmtDateTime(status.at)}
                 {status.counts && (
@@ -203,7 +207,8 @@ export default function BackupScreen() {
             )}
             {status?.status === 'error' && (
               <p className="mt-1 text-[13px] text-amber-600 dark:text-amber-400">
-                последняя попытка не удалась ({status.error}) — повторится при следующем запуске
+                {status.error === 'Failed to fetch' ? 'Не удалось связаться с Диском.' : status.error}
+                {' '}Создание полной копии не подтверждено.
               </p>
             )}
 

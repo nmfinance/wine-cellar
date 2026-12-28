@@ -12,6 +12,7 @@ const dbPath = 'app:/backups/' + folder + '/db.json'
 const files = new Map()
 const attempts = new Map()
 let broken = true
+let blocked = false
 let browser
 try {
   browser = await chromium.launch({ channel: 'msedge', headless: true })
@@ -25,6 +26,15 @@ try {
     const path = url.searchParams.get('path')
     if (req.url().startsWith(base)) return route.continue()
     if (url.hostname === 'cloud-api.yandex.net') {
+      if (blocked === 'api') return route.abort()
+      if (path === 'app:/photos' && url.searchParams.has('offset')) {
+        const offset = Number(url.searchParams.get('offset'))
+        const all = [...files].filter(([key])=>key.startsWith('app:/photos/')).map(([key,data])=>({
+          type:'file', name:key.split('/').pop(), size:data.length, sha256:createHash('sha256').update(data).digest('hex')
+        }))
+        return route.fulfill({json:{_embedded:{offset,total:all.length,items:all.slice(offset,offset+50)}}})
+      }
+      if (url.pathname.endsWith('/download') && !files.has(path)) return route.fulfill({status:404})
       if (url.searchParams.has('fields') && files.has(path)) {
         const data = files.get(path)
         return route.fulfill({ json:{size:data.length,sha256:createHash('sha256').update(data).digest('hex')} })
@@ -47,6 +57,7 @@ try {
       files.set(path, req.postDataBuffer())
       return route.fulfill({ status:201 })
     }
+    if (blocked && path === 'app:/photos-index.json') return route.abort()
     if (!files.has(path)) return route.fulfill({ status:404 })
     return route.fulfill({ body:files.get(path), contentType:path.endsWith('.jpg')?'image/png':'application/json' })
   })
@@ -193,6 +204,22 @@ try {
   assert.equal(uploaded(),95)
   assert.ok(full().some(([,file])=>JSON.parse(file)._backup?.counts.photos===95))
   console.log('Only 3 remaining photos retried, full backup OK')
+  await page.getByText('Бэкап готов',{exact:true}).waitFor({state:'hidden'})
+  const indexWrites = attempts.get('app:/photos-index.json')
+  blocked = true
+  files.delete('app:/photos/pic4.jpg')
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText('Бэкап готов',{exact:true}).waitFor()
+  assert.equal(attempts.get('app:/photos/pic4.jpg'),2)
+  assert.equal(attempts.get('app:/photos/pic7.jpg'),1)
+  assert.equal(attempts.get('app:/photos-index.json'),indexWrites)
+  console.log('Blocked index download, paged photo listing and missing file OK')
+  blocked = 'api'
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText(/Неудачная попытка/).waitFor()
+  await page.getByText(/API Яндекс.Диска.*Создание полной копии/).waitFor()
+  assert.equal(await page.getByText(/Последний бэкап/).count(),0)
+  console.log('API error and backup status OK')
 } finally {
   await browser?.close()
   server.httpServer.close()
