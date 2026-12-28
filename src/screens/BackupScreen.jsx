@@ -32,6 +32,16 @@ export default function BackupScreen() {
   const [, setTokenBump] = useState(0); // перерисовка после logout
 
   const status = useLiveQuery(async () => (await db.meta.get('backupStatus'))?.value ?? null);
+  const photoErrors = useLiveQuery(async () => {
+    if (status?.status !== 'partial' || !status.failures) return [];
+    return Promise.all(status.failures.map(async ({ id, reason }) => {
+      const photo = await db.photos.get(id);
+      const wine = photo?.wineId && await db.wines.get(photo.wineId);
+      const name = wine?.name || (photo?.scanId ? 'Винная карта' : 'Фото');
+      const kind = { label: 'этикетка', back_label: 'контрэтикетка', glass: 'бокал' }[photo?.kind];
+      return { id, label: [name, kind, reason].filter(Boolean).join(' · ') };
+    }));
+  }, [status]);
   const token = getToken();
 
   const progressText = (p) =>
@@ -49,7 +59,7 @@ export default function BackupScreen() {
       }
       setToast(
         res.status === 'partial'
-          ? 'Копия не создана. Проверь загрузку фото.'
+          ? 'Данные сохранены без части фото'
           : 'Бэкап готов'
       );
     } catch (err) {
@@ -158,9 +168,17 @@ export default function BackupScreen() {
               <p className="text-sm text-stone-500 dark:text-stone-400">Бэкапов ещё не было</p>
             )}
             {status?.status === 'partial' && (
-              <p className="mt-1 text-[13px] text-amber-600 dark:text-amber-400">
-                Копия не создана. Не загружено фото — {status.failedPhotos}. Повтори попытку.
-              </p>
+              <div role="status" className="mt-2 text-[13px] text-amber-700 dark:text-amber-400">
+                {status.failures
+                  ? 'Данные сохранены на Диске в collection-partial.json. Полная копия не создана.'
+                  : 'Предыдущая копия не создана. Повтори попытку после обновления.'}
+                {' '}Не загружено фото — {status.failedPhotos}.
+                {photoErrors?.length > 0 && (
+                  <ul className="mt-1 max-h-36 list-disc overflow-auto pl-4">
+                    {photoErrors.map(item => <li key={item.id}>{item.label}</li>)}
+                  </ul>
+                )}
+              </div>
             )}
             {status?.status === 'error' && (
               <p className="mt-1 text-[13px] text-amber-600 dark:text-amber-400">

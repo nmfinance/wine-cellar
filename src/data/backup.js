@@ -10,6 +10,31 @@ const KEEP_BACKUPS = 5;
 
 export class RestoreError extends Error {}
 
+async function uploadPhoto(token, photo) {
+  const path = `app:/photos/${photo.id}.jpg`;
+  if (!(photo.blob instanceof Blob) || !photo.blob.size) {
+    // Потерянный индекс ещё не означает, что снимка нет на Диске.
+    try {
+      const file = await yd.downloadFile(token, path);
+      if ((await file.blob()).size) return;
+    } catch (err) {
+      if (err.status !== 404) throw err;
+    }
+    throw new Error('missing-local');
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await yd.uploadFile(token, path, photo.blob);
+      return;
+    } catch (err) {
+      const transient = err.name === 'TimeoutError' || err instanceof TypeError ||
+        [408, 500, 502, 503, 504].includes(err.status);
+      if (!transient || attempt >= 1 || !navigator.onLine) throw err;
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+  }
+}
+
 const hasCollection = dump =>
   ['wines', 'racks', 'restaurantScans', 'wineries'].some(table => dump[table].length);
 
@@ -92,22 +117,32 @@ export async function runBackup(token, onProgress = null) {
     // индекса ещё нет — первая заливка
   }
   const indexSet = new Set(Array.isArray(indexed) ? indexed : []);
-  const toUpload = photos.filter((p) => p.blob && !indexSet.has(p.id));
-  let failedPhotos = photos.filter(p => !p.blob && !indexSet.has(p.id)).length;
+  const toUpload = photos.filter(p => !indexSet.has(p.id));
+  const failures = [];
   let done = 0;
   for (const p of toUpload) {
     try {
-      await yd.uploadFile(token, `app:/photos/${p.id}.jpg`, p.blob);
+      await uploadPhoto(token, p);
       indexSet.add(p.id);
     } catch (err) {
       if (err.status === 401) throw err;
-      failedPhotos++;
-      console.warn('[backup] фото не залилось:', p.id, err.message);
+      const reason = err.message === 'missing-local' ? 'нет файла на устройстве и Диске'
+        : err.status === 507 ? 'нет места на Диске'
+        : err.status ? `ошибка Диска ${err.status}`
+        : err.name === 'TimeoutError' ? 'истекло время ожидания' : 'ошибка передачи';
+      failures.push({ id: p.id, reason });
     }
     done++;
     onProgress?.({ phase: 'photos', done, total: toUpload.length });
   }
-  if (toUpload.length) {
+  const failedPhotos = failures.length;
+  if (failedPhotos) {
+    // Отдельный файл не участвует в восстановлении и ротации полных копий.
+    await yd.uploadFile(token, 'app:/collection-partial.json', new Blob([
+      JSON.stringify({ ...dump, _partial: { at: now(), failures } }),
+    ], { type: 'application/json' }));
+  }
+  if (toUpload.length > failedPhotos) {
     await yd.uploadFile(
       token,
       'app:/photos-index.json',
@@ -116,7 +151,7 @@ export async function runBackup(token, onProgress = null) {
   }
   // Не показываем неполный снимок как готовую копию.
   if (failedPhotos) {
-    const partial = { at: now(), counts, failedPhotos, status: 'partial' };
+    const partial = { at: now(), counts, failedPhotos, failures, status: 'partial' };
     await writeStatus(partial);
     return partial;
   }

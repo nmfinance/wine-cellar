@@ -9,6 +9,8 @@ const base = 'http://127.0.0.1:4193/wine-cellar/'
 const folder = '2026-09-11T12-30'
 const dbPath = 'app:/backups/' + folder + '/db.json'
 const files = new Map()
+const attempts = new Map()
+let broken = true
 let browser
 try {
   browser = await chromium.launch({ channel: 'msedge', headless: true })
@@ -29,6 +31,9 @@ try {
     }
     if (url.origin !== new URL(base).origin || url.pathname !== '/files') return route.abort()
     if (req.method() === 'PUT') {
+      attempts.set(path, (attempts.get(path) ?? 0) + 1)
+      if (broken && path.includes('/broken')) return route.fulfill({ status:403 })
+      if (path.endsWith('/slow.jpg') && attempts.get(path) === 1) return route.fulfill({ status:503 })
       files.set(path, req.postDataBuffer())
       return route.fulfill({ status:201 })
     }
@@ -130,6 +135,51 @@ try {
     if (dump === legacy) assert.deepEqual(result.photos[0].blob,[...picture])
     console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip OK')
   }
+  // Repeat the phone case with 95 photos, three errors and one temporary outage.
+  await page.evaluate(async bytes => {
+    const db = await new Promise(resolve => {
+      const req = indexedDB.open('pogreb')
+      req.onsuccess = () => resolve(req.result)
+    })
+    const tx = db.transaction(['wines','photos','meta'],'readwrite')
+    tx.objectStore('meta').put({key:'backupStatus',value:{at:new Date().toISOString(),status:'ok'}})
+    const wines = tx.objectStore('wines').getAll()
+    wines.onsuccess = () => {
+      for (let i=0;i<95;i++) {
+        const id = i<3 ? 'broken'+i : i===3 ? 'slow' : 'pic'+i
+        tx.objectStore('photos').put({id,wineId:wines.result[0].id,kind:'label',order:i,
+          blob:new Blob([Uint8Array.from(bytes)],{type:'image/png'})})
+      }
+    }
+    await new Promise((ok,fail)=>{tx.oncomplete=ok;tx.onabort=fail})
+    db.close()
+  }, [...picture])
+  const full = () => [...files].filter(([key])=>key.endsWith('/db.json'))
+  const prior = full()
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText(/Не загружено фото — 3/).waitFor({timeout:30000})
+  assert.equal(await page.getByText(/Before · этикетка · ошибка Диска 403/).count(),3)
+  const partial = JSON.parse(files.get('app:/collection-partial.json'))
+  assert.equal(partial._partial.failures.length,3)
+  assert.equal(partial.photos.length,95)
+  assert.deepEqual(partial.wines,original.wines)
+  assert.deepEqual(full(),prior)
+  assert.equal(attempts.get('app:/photos/slow.jpg'),2)
+  // The shared index also keeps images from older snapshots.
+  const uploaded = () => {
+    const index = new Set(JSON.parse(files.get('app:/photos-index.json')))
+    return partial.photos.filter(p=>index.has(p.id)).length
+  }
+  assert.equal(uploaded(),92)
+  console.log('95 photos, 3 failures, automatic retry, separate data file OK')
+  broken = false
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText('Бэкап готов',{exact:true}).waitFor()
+  assert.equal(attempts.get('app:/photos/pic4.jpg'),1)
+  assert.equal(attempts.get('app:/photos/broken0.jpg'),2)
+  assert.equal(uploaded(),95)
+  assert.ok(full().some(([,file])=>JSON.parse(file)._backup?.counts.photos===95))
+  console.log('Only 3 remaining photos retried, full backup OK')
 } finally {
   await browser?.close()
   server.httpServer.close()
