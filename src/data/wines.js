@@ -128,7 +128,8 @@ async function writePatch(id, patch) {
   if (!before) throw new Error('missing wine');
   const relink = ['wineryName', 'country'].some(k => k in patch && before[k] !== patch[k]);
   const changes = { ...patch, updatedAt: now() };
-  if (relink) Object.assign(changes, { wineryId: null, productionAddress: null, bottlingAddress: null });
+  if (relink) Object.assign(changes, { wineryId: null, sitePending: false, geoAmbiguous: false, productionAddress: patch.productionAddress || null, bottlingAddress: null,
+    geoLabel: null, pendingBackLabel: null, labelRetryAt: null });
   if (buildPromptS6(before) !== buildPromptS6({ ...before, ...changes })) changes.aiDeep = null;
   await db.wines.update(id, changes);
   return { ...before, ...changes };
@@ -138,7 +139,7 @@ const queueAfterSave = wine => queueWine(wine).catch(() => console.warn('[geo] �
 
 export async function updateWine(id, patch) {
   const wine = await db.transaction('rw', db.wines, () => writePatch(id, patch));
-  if (['wineryName', 'country', 'region', 'productionAddress'].some(k => k in patch)) {
+  if (['wineryName', 'country', 'region', 'productionAddress', 'bottlingAddress', 'status', 'historyReason'].some(k => k in patch)) {
     await queueAfterSave(wine);
   }
   return wine;
@@ -147,7 +148,7 @@ export async function updateWine(id, patch) {
 // Не менять снимки дегустаций, даже если у них есть тот же wineId.
 export const isBottlePhoto = p => !p.tastingId && !p.scanId && ['label', 'back_label'].includes(p.kind);
 
-export async function saveWineWithPhotos(id, data, photos, removedIds = []) {
+export async function saveWineWithPhotos(id, data, photos, removedIds = [], newBack = null) {
   if (!id && data.status === 'cellar' && data.quantity === 0) throw new Error('empty stock');
   const wine = await db.transaction('rw', db.wines, db.photos, async () => {
     const saved = id ? await writePatch(id, data) : await addWine(data);
@@ -155,6 +156,8 @@ export async function saveWineWithPhotos(id, data, photos, removedIds = []) {
       const current = await db.photos.get(pid);
       if (current?.wineId === saved.id && isBottlePhoto(current)) await db.photos.delete(pid);
     }
+    let pending = saved.pendingBackLabel;
+    if (pending && !photos.some((p, i) => i > 0 && p.existing && p.id === pending)) pending = null;
     for (const [order, p] of photos.entries()) {
       const kind = order === 0 ? 'label' : 'back_label';
       if (p.existing) {
@@ -162,11 +165,18 @@ export async function saveWineWithPhotos(id, data, photos, removedIds = []) {
         if (current?.wineId !== saved.id || !isBottlePhoto(current)) throw new Error('photo changed');
         await db.photos.update(p.id, { order, kind });
       } else {
+        const photoId = crypto.randomUUID();
+        if (p === newBack && kind === 'back_label') pending = photoId;
         await db.photos.add({
-          id: crypto.randomUUID(), wineId: saved.id, tastingId: null,
+          id: photoId, wineId: saved.id, tastingId: null,
           blob: p.blob, kind, order, createdAt: now(),
         });
       }
+    }
+    if (pending !== saved.pendingBackLabel) {
+      const job = { pendingBackLabel: pending, labelRetryAt: null, labelRetries: 0 };
+      await db.wines.update(saved.id, job);
+      Object.assign(saved, job);
     }
     return saved;
   });
@@ -184,8 +194,8 @@ export async function saveScanRating(wine, vivino) {
 }
 
 // Выпили бутылку: quantity-1; на нуле вино уезжает в Историю
-export function drinkBottle(id, tastingId) {
-  return db.transaction('rw', db.wines, db.tastings, async () => {
+export async function drinkBottle(id, tastingId) {
+  const saved = await db.transaction('rw', db.wines, db.tastings, async () => {
     const wine = await db.wines.get(id);
     if (!wine) throw new Error(`Вино ${id} не найдено`);
     if (tastingId) {
@@ -205,6 +215,8 @@ export function drinkBottle(id, tastingId) {
     await db.wines.update(id, patch);
     return db.wines.get(id);
   });
+  await queueAfterSave(saved);
+  return saved;
 }
 
 // Каскадное удаление: вино + его фото + дегустации, одной транзакцией

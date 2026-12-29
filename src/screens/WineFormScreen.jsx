@@ -83,6 +83,7 @@ export function WineForm({
   const [f, setF] = useState(() => ({
     name: src?.name ?? '',
     wineryName: src?.wineryName ?? '',
+    productionAddress: src?.productionAddress ?? '',
     year: src?.year != null ? String(src.year) : '',
     nvFlag: src?.nvFlag ?? false,
     color: src?.color ?? 'red',
@@ -115,6 +116,8 @@ export function WineForm({
       existing: false,
     }))
   ); // {key, id?, blob, url, existing}
+  const [recognizeBack, setRecognizeBack] = useState(true);
+  const newBack = photos.find((p, i) => i > 0 && !p.existing && !initialPhotos?.includes(p.blob));
   const [removedIds, setRemovedIds] = useState([]);
   const fileRef = useRef(null);
   const cameraInputRef = useRef(null); // P22.3: принудительная камера
@@ -232,6 +235,7 @@ export function WineForm({
       let patch;
       if (mode === 'edit') {
         patch = { ...data };
+        if (wine.geoAmbiguous) patch.productionAddress = f.productionAddress.trim() || null;
         patch.confidence = null; // пользователь проверил поля — рамки и точки гаснут
         if (wine.status === 'cellar') {
           patch.quantity = f.quantity;
@@ -249,6 +253,7 @@ export function WineForm({
           locationFreeText: isCellar ? f.locationFreeText.trim() || null : null,
           // наследие скана: AI-справка, confidence для жёлтых рамок, Vivino-матч
           ...(initialData?.wineryName === data.wineryName && initialData.country === data.country ? {
+            geoLabel: initialData.geoLabel,
             productionAddress: initialData.productionAddress, bottlingAddress: initialData.bottlingAddress,
           } : {}),
           ...(initialData?.aiReference ? { aiReference: initialData.aiReference } : {}),
@@ -278,7 +283,8 @@ export function WineForm({
         patch.vivino = vivino;
       }
 
-      const saved = await saveWineWithPhotos(mode === 'edit' ? wine.id : null, patch, photos, removedIds);
+      const saved = await saveWineWithPhotos(mode === 'edit' ? wine.id : null, patch, photos, removedIds,
+        recognizeBack ? newBack : null);
       navigate(`/wine/${saved.id}`, { replace: true, state: { toast: 'Сохранено' } });
     } catch {
       setToast('Вино и фото не сохранены. Проверь свободное место и повтори.');
@@ -360,6 +366,11 @@ export function WineForm({
           />
         </div>
 
+        {newBack && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={recognizeBack} onChange={e => setRecognizeBack(e.target.checked)} />
+          Распознать адрес по контрэтикетке с помощью ИИ (фото №{photos.indexOf(newBack) + 1})
+        </label>}
+
         <Field label="Название *" confKey="name" confidence={confidence}>
           <input
             className={inputCls}
@@ -383,6 +394,12 @@ export function WineForm({
             ))}
           </datalist>
         </Field>
+
+        {wine?.geoAmbiguous && <Field label="Адрес производства">
+          <input className={inputCls} value={f.productionAddress} maxLength={240}
+            placeholder="Посёлок, улица, дом с контрэтикетки"
+            onChange={e => set('productionAddress', e.target.value)} />
+        </Field>}
 
         <Field label="Год" confKey="year" confidence={confidence}>
           <div className="flex items-center gap-3">

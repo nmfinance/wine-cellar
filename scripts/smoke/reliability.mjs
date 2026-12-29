@@ -16,6 +16,7 @@ try {
   const errors = []
   page.on('pageerror', e => { errors.push(e.message); console.error(e.message) })
   let analyses = 0
+  const labels = []
   await page.route('**/*', async route => {
     const req = route.request()
     const url = new URL(req.url())
@@ -26,6 +27,10 @@ try {
     if (req.resourceType() === 'script') return route.abort()
     if (url.pathname.endsWith('/ai') && req.method()==='POST') {
       const body = req.postDataJSON()
+      if (body.kind === 's1') {
+        labels.push(body.images.length)
+        return json({ok:true,data:{status:'ok', winery:'Demo Vigna',production_address:'Via Test 1'}})
+      }
       if (body.kind === 's2') return json({ok:true,data:{known:false}})
       if (body.kind === 's5') {
         analyses++
@@ -55,6 +60,7 @@ try {
     const real = window.fetch
     let requests = 0
     window.fetch = async url=>{
+      if (String(url).endsWith('/geocoder.txt')) return new Response('https://geo.test/search')
       requests++
       const q = new URL(url,location.href).searchParams.get('q')
       return Response.json(q.startsWith('Via Test 99') ? [house] : [vineyard])
@@ -208,6 +214,23 @@ try {
     const scan=await window.__db.restaurantScans.get('menu')
     return scan.result.positions.map(p=>p.wineId??null)
   }),[null,'trial',null])
+  for (const allow of [false,true]) {
+    await open('/wine/trial/edit')
+    await page.locator('img[src^="blob:"]').first().waitFor()
+    await page.locator('input[type=file]').first().setInputFiles(file)
+    const consent = page.getByRole('checkbox',{name:/Распознать адрес по контрэтикетке/})
+    await consent.waitFor()
+    await consent.setChecked(allow)
+    await button('Сохранить').click()
+    await page.waitForURL('**/#/wine/trial')
+    if (allow) {
+      const readAddress = () => page.evaluate(async () => (await window.__db.wines.get('trial')).productionAddress)
+      for (let i=0;i<80 && !await readAddress();i++) await page.waitForTimeout(50)
+      assert.equal(await readAddress(),'Via Test 1')
+    } else assert.equal(await page.evaluate(async () => !!(await window.__db.wines.get('trial')).pendingBackLabel), false)
+    assert.deepEqual(labels,allow ? [1] : [])
+  }
+  console.log('Late back label in edit form, opt-out and single image OK')
   assert.deepEqual(errors,[])
   console.log('Interrupted passport, restaurant tasting without a producer and menu vintages OK')
 } finally {

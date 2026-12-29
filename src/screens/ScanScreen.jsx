@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Camera, Wine, X } from 'lucide-react';
 import { compressImage } from '../utils/image.js';
 import { usePageTitle } from '../utils/title.js';
+import { labelEvidence } from '../data/geoLabels.js';
 import { scanLabel } from '../api/ai.js';
 import { buildVivinoQuery, lookupVivinoCached } from '../api/vivino.js';
 import { matchScore } from '../api/score.js';
@@ -16,11 +17,13 @@ const SCAN_STATUSES = ['Разглядываю этикетку…', 'Читаю
 
 // Маппинг ответа S1 в контракт схемы wines
 function s1ToInitialData(d) {
+  const label = labelEvidence(d);
   return {
     name: d.name ?? '',
-    wineryName: d.winery ?? '',
-    productionAddress: typeof d.production_address === 'string' ? d.production_address.trim() : null,
-    bottlingAddress: typeof d.bottling_address === 'string' ? d.bottling_address.trim() : null,
+    wineryName: label.producer || '',
+    productionAddress: label.productionAddress,
+    bottlingAddress: label.bottlingAddress,
+    geoLabel: label,
     year: typeof d.year === 'number' ? d.year : null,
     nvFlag: d.nv_flag === true,
     color: COLOR_MAP[String(d.color ?? '').toLowerCase()] ?? 'red',

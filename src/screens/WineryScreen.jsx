@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
-import { refreshWineryInfo, isPassportLoading } from '../data/wineries.js';
+import { getPassport, winesOfProject } from '../data/winerySites.js';
+import { refreshWineryInfo, loadPassport, isPassportLoading } from '../data/wineries.js';
 import WineryPhoto from '../components/WineryPhoto.jsx';
 import PlaceEditor from '../components/PlaceEditor.jsx';
 import { onMap, hasPoint } from '../data/mapWines.js';
@@ -135,14 +136,18 @@ export default function WineryScreen() {
   const [geekOpen, setGeekOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [later, setLater] = useState(false);
-  const winery = useLiveQuery(() => db.wineries.get(id).then((w) => w ?? null), [id]);
+  const site = useLiveQuery(() => db.wineries.get(id), [id]);
+  const winery = useLiveQuery(() => getPassport(id), [id]);
+  useEffect(() => {
+    loadPassport(id).catch(() => console.warn('[winery] нет справки'));
+  }, [id]);
   usePageTitle(winery?.name ?? null);
 
   // вина пользователя от этой винодельни + оценки + vintage_note
   const myWines = useLiveQuery(
     async () => {
       if (!id) return [];
-      const wines = await db.wines.filter((w) => w.wineryId === id).toArray();
+      const wines = await winesOfProject(id);
       const mode = await getScoreMode();
       return Promise.all(
         wines.map(async (w) => ({ ...w, myScore: await wineScore(w, mode) }))
@@ -156,7 +161,7 @@ export default function WineryScreen() {
     return <p className="mt-10 text-center text-sm text-stone-500">Винодельня не найдена</p>;
 
   const p = winery.passport;
-  const loading = refreshing || (winery.infoStatus === 'loading' && isPassportLoading(id));
+  const loading = refreshing || (winery.infoStatus === 'loading' && isPassportLoading(winery.id));
   const minimal = p && (p.knownLevel === 'minimal' || winery.known === false);
   const { filled, total } = p ? completeness(winery) : { filled: 0, total: 0 };
 
@@ -169,7 +174,7 @@ export default function WineryScreen() {
     }
   };
 
-  const visible = myWines?.some(w => onMap(w, w.myScore != null));
+  const visible = site && myWines?.some(w => w.wineryId === id && onMap(w, w.myScore != null));
   // сопоставление вин хозяйства с винами пользователя (по нормализованному вхождению)
   const userMatch = (passportWine) => {
     const nm = String(passportWine.name ?? '').toLowerCase();
@@ -214,7 +219,7 @@ export default function WineryScreen() {
         {foundedLine && (
           <p className="mt-0.5 text-[13px] tabular-nums text-stone-500 dark:text-stone-400">{foundedLine}</p>
         )}
-        <WineryPhoto key={id} winery={winery} />
+        {site && <WineryPhoto key={id} winery={site} />}
         {idn.one_liner && (
           <p className="mt-1.5 text-sm text-stone-600 italic dark:text-stone-300">{idn.one_liner}</p>
         )}
@@ -268,10 +273,10 @@ export default function WineryScreen() {
       </div>
 
       {visible && <section className="mx-4 mt-3 rounded-xl bg-white px-3 py-2 dark:bg-stone-900">
-        {hasPoint(winery) && <button className="py-2 text-sm text-wine-600 dark:text-wine-400"
+        {hasPoint(site) && <button className="py-2 text-sm text-wine-600 dark:text-wine-400"
           onClick={() => navigate('/map', { state: { wineryId: id } })}>Показать на карте</button>}
         {later ? <button className="block p-2 text-sm" onClick={() => setLater(false)}>Уточнить место</button> :
-          <PlaceEditor key={id} winery={winery} onLater={() => setLater(true)} />}
+          <PlaceEditor key={id} winery={site} onLater={() => setLater(true)} />}
       </section>}
 
       {/* known_level=minimal → компактный вид */}

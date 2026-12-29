@@ -21,13 +21,13 @@ export async function mapEntries() {
   const mode = await getScoreMode();
   const byId = new Map();
   for (const wine of eligible) {
-    if (!wine.wineryId) continue;
+    if (!wine.wineryId || wine.sitePending) continue;
     if (!byId.has(wine.wineryId)) byId.set(wine.wineryId, []);
     byId.get(wine.wineryId).push(wine);
   }
   const wineries = await db.wineries.filter(w => byId.has(w.id)).toArray();
   const found = new Set(wineries.map(w => w.id));
-  const unlinked = eligible.filter(wine => !found.has(wine.wineryId));
+  const unlinked = eligible.filter(wine => wine.sitePending || !found.has(wine.wineryId));
   const entries = await Promise.all(wineries.map(async winery => {
     const wines = byId.get(winery.id);
     const scores = (await Promise.all(wines.map(w => wineScore(w, mode)))).filter(s => s != null);

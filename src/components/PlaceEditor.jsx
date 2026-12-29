@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { searchAddress, forbidden } from '../api/geocode.js';
-import { confirmLocation } from '../data/wineries.js';
+import { confirmLocation, undoLocation } from '../data/wineries.js';
 import { hasPoint, trusted } from '../data/mapWines.js';
 
 export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
@@ -52,6 +52,7 @@ export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
       {!good && <p className="mb-2 text-red-700 dark:text-red-300">
         {hasPoint(w) ? 'Приблизительное место' : w.needsGeocode ? 'Повторим поиск при подключении' : 'Адрес не подтверждён'}
         {label && ' · ' + label}
+        {(w.geoReason || w.geoSource?.reason) && <span className="block text-xs">{w.geoReason || w.geoSource?.reason}</span>}
       </p>}
       <div className="flex flex-wrap items-center gap-2">
         <button className={good ? 'py-1 text-xs text-stone-500 underline dark:text-stone-400' : btn}
@@ -60,6 +61,13 @@ export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
         </button>
         {!good && hasPoint(w) && <button className={btn} disabled={busy} onClick={() => save(null)}>Оставить здесь</button>}
         {!good && <button disabled={busy} className="px-2 py-2" onClick={onLater}>Позже</button>}
+        {w.geoUndo && <button className="py-2 text-xs underline" disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try { await undoLocation(w); setMessage('Вернули прежнее место'); }
+            catch { setMessage('Точка уже изменилась. Открой карточку заново.'); }
+            finally { setBusy(false); }
+          }}>Отменить изменение точки</button>}
       </div>
     </> : <form onSubmit={submit}>
       <input autoFocus aria-label="Адрес винодельни" placeholder="Город, улица, дом" maxLength={240}

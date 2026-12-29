@@ -2,6 +2,7 @@ import { db } from '../db.js';
 import { AI_URL, APP_KEY } from './config.js';
 import {
   PROMPT_S1,
+  PROMPT_BACK_LABEL,
   buildPromptS2,
   buildPromptS3,
   buildPromptS4,
@@ -23,12 +24,14 @@ const blobToBase64 = (blob) =>
 // Возврат: { ok:true, data, model } | { ok:false, error }
 // Коды ошибок сервера: daily_limit | ai_overloaded | safety | bad_json |
 // gemini_error | forbidden; клиентские: offline | network.
-export async function scanLabel(images, signal = null) {
+export const readBackLabel = blob => scanLabel([blob], null, PROMPT_BACK_LABEL);
+
+export async function scanLabel(images, signal = null, prompt = PROMPT_S1) {
   let body;
   try {
     body = JSON.stringify({
       kind: 's1',
-      prompt: PROMPT_S1,
+      prompt,
       images: await Promise.all(images.map(blobToBase64)),
     });
   } catch {
@@ -73,8 +76,7 @@ export const askWineryInfo = (winery) => askText('s2', buildPromptS2(winery), 90
 export const askDeepWine = (wine) => askText('s6', buildPromptS6(wine));
 
 // S7: гео-кандидаты для геокодера (P22.3, «Уточнить геоданные»)
-export const askGeoCandidates = (winery, wineNames) =>
-  askText('s7', buildPromptS7(winery, wineNames));
+export const askGeoCandidates = winery => askText('s7', buildPromptS7(winery));
 
 // S3: вопросы дегустации (при открытии опросника)
 export const askTastingQuestions = (wine, grapeExperience, sommelierTips) =>

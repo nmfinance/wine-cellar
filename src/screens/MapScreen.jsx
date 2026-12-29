@@ -28,6 +28,7 @@ import {
   setMapRoute,
   setTileLoader,
 } from '../api/mapRoute.js';
+import { aliases } from '../data/winerySites.js';
 import { ensureMainThreadProtocol } from '../map/mtProtocol.js';
 
 // пунктирное кольцо для approximate-точек (circle-слои не умеют dasharray)
@@ -46,6 +47,9 @@ function dashedRingImage(size = 48) {
 }
 
 // P22.2: для history-вин статус по historyReason — скан не «выпит»
+const unlinkedReason = wine => wine.geoAmbiguous ? 'Несколько площадок' :
+  wine.pendingBackLabel || wine.sitePending ? 'Уточняем адрес' : 'Укажи винодельню';
+
 const STATUS_LABEL = (w) =>
   w.status === 'cellar'
     ? `в погребе ×${w.quantity}`
@@ -117,7 +121,7 @@ export default function MapScreen() {
     if (!q) return [];
     const out = [];
     for (const w of wineriesAll) {
-      if (matchesQuery([w.name], q)) {
+      if (matchesQuery([w.name, ...aliases(w)], q)) {
         out.push({ kind: 'winery', id: w.id, title: w.name, hasPoint: hasPoint(w) });
       }
     }
@@ -136,7 +140,7 @@ export default function MapScreen() {
     }
     for (const w of unlinked) {
       if (matchesQuery([w.name, w.wineryName], q)) {
-        out.push({ kind: 'unlinked', id: w.id, title: w.name, sub: 'Укажи винодельню' });
+        out.push({ kind: 'unlinked', id: w.id, title: w.name, sub: unlinkedReason(w) });
       }
     }
     return out.slice(0, 6);
@@ -569,7 +573,7 @@ export default function MapScreen() {
           {missing.map(({ winery }) => <button key={winery.id} className="block w-full py-3 text-left"
             onClick={() => pickSuggestion(winery)}>{winery.name}</button>)}
           {unlinked.map(w => <button key={w.id} className="block w-full py-3 text-left"
-            onClick={() => pickSuggestion({ kind: 'unlinked', id: w.id })}>{w.name} · Укажи винодельню</button>)}
+            onClick={() => pickSuggestion({ kind: 'unlinked', id: w.id })}>{w.name} · {unlinkedReason(w)}</button>)}
         </div>
       </BottomSheet>
 
