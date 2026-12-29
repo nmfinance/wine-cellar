@@ -1,6 +1,7 @@
 // P24.1. Чистый расчёт по текущим записям. За пределы устройства идёт
 // только formatTasteProfile, без wineId, ссылок, ответов и заметок.
 import { noteAdvice } from './tasteNotes.js';
+import { knownGrape } from './grapes.js';
 
 const colors = { white:'Белые', red:'Красные', rose:'Розовые', orange:'Оранжевые' };
 const sweetness = { dry:'сухие', semidry:'полусухие', semisweet:'полусладкие', sweet:'сладкие' };
@@ -15,13 +16,6 @@ const acceptedScore = t => Number.isFinite(t.totalScore) && t.totalScore >= 0 &&
   (!Array.isArray(t.changedFields) || t.changedFields.some(k => typeof k === 'string' && k.startsWith('score.')));
 export const repeatAnswers = { yes:'Да', unsure:'Не уверен', no:'Нет' };
 
-// Официальные варианты названия Pinot Noir — plantgrape.fr/fr/varietes/varietes-a-fruits/218
-const synonyms = new Map([
-  ['пино неро','Пино Нуар'], ['pinot nero','Пино Нуар'], ['pinot noir','Пино Нуар'], ['пино нуар','Пино Нуар'],
-  ['chardonnay','Шардоне'], ['merlot','Мерло'], ['cabernet sauvignon','Каберне Совиньон'],
-  ['sauvignon blanc','Совиньон Блан'], ['pinot meunier','Пино Менье'],
-]);
-
 export function composition(wine) {
   const values = new Map();
   let partial = false;
@@ -33,7 +27,7 @@ export function composition(wine) {
     if (/\b\d{1,2}(?:[.,]\d+)?\s*%/.test(name)) partial = true;
     for (const raw of name.split(/[,;+\/]/)) {
       const part = clean(raw.replace(/\d+(?:[.,]\d+)?\s*%/g, ''));
-      const label = synonyms.get(key(part)) || part;
+      const label = knownGrape(part) || part;
       if (label) values.set(key(label), label);
     }
   }
@@ -219,7 +213,7 @@ export function formatTasteProfile(d) {
   const reactions = noteAdvice(d.notes);
   if (reactions) lines.push(reactions);
   if (d.budget) lines.push('Покупки вне ресторана, средняя половина цен — ' + d.budget + '.');
-  lines.push('Учитывай только повторяющиеся наблюдения. Не переноси выводы о купаже на отдельный сорт, ' +
+  lines.push('Учитывай повторяющиеся наблюдения и прямые оценки сортов. Не переноси выводы о купаже на отдельный сорт, ' +
     'об игристом на тихое. Отмеченный аромат не означает симпатию. Наблюдения на одних и тех же винах могут пересекаться. Отказ от повтора не доказывает нелюбовь к стилю.');
   return lines.join('\n');
 }

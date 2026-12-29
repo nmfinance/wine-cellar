@@ -176,6 +176,63 @@ try {
   assert.equal(calls.length,7)
   assert.deepEqual(errors,[])
   console.log('Opt out and back in, redacted S4, persistent limit after reload OK')
+
+  // Изолированный профиль. Старые отпечатки (v1), 18 с текстом и 6 без.
+  await offline(true)
+  mode = 'normal'
+  calls.length = 0
+  await page.evaluate(async () => {
+    const db = window.__db
+    const { noteFields } = await import('/wine-cellar/src/ai/tasteNotes.js')
+    const wines = Array.from({length:24},(_,i)=>({id:'b'+i,name:'Демо '+i,
+      color:i%2?'red':'white',sweetness:'dry',grapes:[{name:'Рислинг'}],status:'history'}))
+    const records = await Promise.all(wines.map(async (w,i) => {
+      const t = {id:'review'+i,wineId:w.id,totalScore:8,date:'2026-03-01'}
+      if (i>=18) return t
+      if (i===6) t.aiQuestions = [{question:'Терпкость и свежесть?',answer:'Да, мне нравится'}]
+      else t.notesNow = i<4?'Питкое и гастрономичное':i===4?'Люблю Рислинг':i===5?'Хороший баланс':'Груша'
+      const input = new TextEncoder().encode(JSON.stringify([1,noteFields(t)]))
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',input))
+      const stamp = Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('')
+      t.tasteAnalysis = {stamp,signals:[]}
+      return t
+    }))
+    await db.transaction('rw',db.tastings,db.wines,db.meta,async ()=>{
+      await db.meta.put({key:'tasteNotesWindow',day:new Date().toISOString().slice(0,10),used:5})
+      await db.wines.clear()
+      await db.tastings.clear()
+      await db.wines.bulkAdd(wines)
+      await db.tastings.bulkAdd(records)
+    })
+  })
+  await wait('0 из 18')
+  await wait('предыдущий разбор')
+  assert.equal(calls.length,0)
+  await offline(false)
+  await section.getByText('18 из 18',{exact:false}).waitFor({timeout:26000})
+  assert.deepEqual(calls.map(x=>x.length),[4,4,4,4,2])
+  await wait('Общие предпочтения')
+  await wait('Устойчивое предпочтение')
+  await wait('Прямой ответ о сорте')
+  await wait('Наблюдение')
+  await wait('Предположение')
+  const complete = await advice()
+  assert.match(complete.text,/Гастрономичность · разных вин — 4/)
+  assert.match(complete.text,/Сорт · Рислинг/)
+  assert.doesNotMatch(complete.text,/Мне нравится|Питкое и гастрономичное|Люблю Рислинг|Терпкость и свежесть/)
+  assert.equal(await page.evaluate(async()=> {
+    const p = await import('/wine-cellar/src/ai/profile.js')
+    const {notes} = (await p.readProfile()).data
+    return notes.patterns.some(g => g.label === 'Танинная терпкость и свежесть' && g.like===1)
+  }),true)
+  if (process.env.PROFILE_SCREENSHOTS) await page.screenshot({path:process.env.PROFILE_SCREENSHOTS+'/upgrade.png'})
+  await page.reload()
+  await open()
+  await wait('18 из 18')
+  await page.waitForTimeout(2100)
+  assert.equal(calls.length,5)
+  assert.deepEqual(errors,[])
+  console.log('P24.2.1 offline v1, refresh 18/18 once, general and style tiers, grapes, short answers OK')
 } finally {
   await browser?.close()
   await server.close()

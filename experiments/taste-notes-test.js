@@ -49,7 +49,12 @@ assert.equal(summary.patterns[0].examples[0].quote,'нравится балан�
 assert.ok(summary.patterns.some(g => g.label === 'Сладкие ноты в аромате' && g.like === 1));
 assert.ok(summary.patterns.some(g => g.label === 'Сладость во вкусе' && g.dislike === 1));
 assert.equal(noteAdvice(noteSummary(readings.slice(0,2),styles)),'');
-assert.equal(noteAdvice(summary,'Тихие'),'');
+assert.equal(summary.general.length,1);
+assert.equal(summary.general[0].n,3);
+assert.equal(summary.general[0].tier,'Устойчивое предпочтение');
+assert.equal(summary.patterns[0].tier,'Наблюдение');
+assert.match(noteAdvice(summary,'Тихие'),/В разных стилях · нравится · Баланс/);
+assert.doesNotMatch(noteAdvice(summary,'Тихие'),/Игристые · понравилось/);
 assert.match(noteAdvice(summary),/Баланс · разных вин — 2/);
 assert.doesNotMatch(noteAdvice(summary),/аромат|сладость|баланс|\$&/);
 readings[1].saved.signals[0].reaction = 'dislike';
@@ -61,6 +66,61 @@ for (const patch of [{},{notesNow:'Очень нравится баланс $&.'
 for (const patch of [{notesNow:'Иначе'},{aiQuestions:[]},{aerationNotes:'Теперь нравится'}]) {
   assert.equal((await prepareNotes([{...again,...patch}]))[0].saved,null);
 }
+
+// P24.2.1. Учитываем отношение к теме вопроса, но не подменяем им текст автора.
+const read = (text,question,signals=[]) => parseSignals([{index:0,signals}],0,[
+  {text,question,source:'a0'},
+]);
+const q = 'Понравились танины в сочетании со свежестью?';
+assert.equal(read('Мне нравится!',q)[0].reaction,'like');
+assert.equal(read('Да, очень круто, мне нравится',q)[0].trait,'grip_freshness');
+assert.equal(read('Мне не нравится',q)[0].reaction,'dislike');
+assert.equal(read('Мне нравится вишня',q).length,0);
+assert.deepEqual(read('Да',q,[{...signal,quote:'Да',source:'a0'}]),[]);
+assert.deepEqual(read('Нет',q),[]);
+assert.equal(read('Да, мне нравится','Чувствуешь графит или кедр?')[0].trait,'graphite_cedar');
+assert.deepEqual(read('Питкое и гастрономичное').map(s=>s.trait),['drinkability','food_pairing']);
+assert.deepEqual(read('Мне не нравится это питкое и гастрономичное вино'),[]);
+const reply = 'Люблю Рислинг, но не нравится сладость';
+const negative = {trait:'sweet_palate',reaction:'dislike',source:'a0',quote:'не нравится сладость'};
+const direct = read(reply,'Какое вино?',[negative]);
+assert.equal(direct.length,2);
+const grape = noteSummary([{t:{wineId:'w'}, fields:[{source:'a0',text:reply}], saved:{signals:direct}}],styles);
+assert.equal(grape.general[0].grape,'Рислинг');
+assert.equal(grape.general[0].tier,'Предположение');
+assert.equal(grape.patterns[0].dislike,1);
+assert.match(noteAdvice(grape),/нравится · Сорт · Рислинг/);
+assert.doesNotMatch(noteAdvice(grape),/Люблю|сладость/);
+assert.equal(noteAdvice(grape,'Игристые',['Мерло']),'');
+assert.match(noteAdvice(grape,'Игристые',['Рислинг']),/Сорт · Рислинг/);
+assert.equal(read('Не люблю Sangiovese')[0].reaction,'dislike');
+assert.equal(read('Не люблю Мерло','Что думаешь?',[
+  {source:'a0',quote:'люблю Мерло',trait:'grape',grape:'Мерло',reaction:'like'},
+])[0].reaction,'dislike');
+assert.deepEqual(read('Здесь Санджовезе'),[]);
+assert.equal(read('Сорт не назван','Что понравилось?',[{...signal,trait:'grape',grape:'Рислинг',source:'a0',quote:'Сорт не назван'}]).length,0);
+const before = await prepareNotes([{...input[0],tasteAnalysis:readings[0].saved}]);
+assert.equal(before[0].saved.stamp,readings[0].stamp);
+assert.equal(before[0].previous,null);
+assert.equal(noteSummary(readings,styles).general[0].tier,null);
+assert.equal(noteSummary(readings,styles).general[0].mixed,true);
+
+// Предыдущая версия доступна до нового результата, в том числе при неудачном запросе.
+const v1bytes = new TextEncoder().encode(JSON.stringify([1,docs[0].fields]));
+const v1stamp = Buffer.from(await crypto.subtle.digest('SHA-256',v1bytes)).toString('hex');
+const previous = {stamp:v1stamp,signals:readings[0].saved.signals};
+const [upgrade] = await prepareNotes([{...input[0],tasteAnalysis:previous}]);
+assert.equal(upgrade.saved,null);
+assert.deepEqual(upgrade.previous,previous);
+assert.equal(noteSummary([upgrade],styles).updating,1);
+const retry = {stamp:upgrade.stamp,failures:1,retryAt:Date.now()+10000,previous};
+const [deferred] = await prepareNotes([{...input[0],tasteAnalysis:retry}]);
+assert.equal(noteSummary([deferred],styles).deferred,1);
+assert.deepEqual(deferred.previous,previous);
+const [edited] = await prepareNotes([{...input[0],tasteAnalysis:retry,notesNow:'Исправленная запись'}]);
+assert.equal(edited.previous,null);
+assert.equal(edited.saved,null);
+assert.equal(noteSummary([edited],styles).patterns.length,0);
 
 // Реальный обработчик Worker, локальная подмена только сети Gemini и KV.
 const savedFetch = globalThis.fetch;

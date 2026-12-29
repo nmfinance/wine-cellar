@@ -55,7 +55,9 @@ async function commit(docs, response, signal) {
       const signals = response.ok ? parseSignals(response.data?.items,index,doc.fields) : null;
       const failures = (doc.saved?.failures || 0) + 1;
       const retryAt = Date.now() + [2,60,360,1440][Math.min(3,failures-1)] * minute;
-      const tasteAnalysis = signals ? {stamp:doc.stamp,signals} : {stamp:doc.stamp,failures,retryAt};
+      const tasteAnalysis = signals ? {stamp:doc.stamp,signals} : {
+        stamp:doc.stamp,failures,retryAt,...(doc.previous && {previous:doc.previous}),
+      };
       await db.tastings.update(doc.t.id,{tasteAnalysis});
     }
   });

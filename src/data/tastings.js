@@ -3,7 +3,7 @@ import { queueWine } from './wineries.js';
 import { askScoreOpinion } from '../api/ai.js';
 import { noteAdvice } from '../ai/tasteNotes.js';
 import { readTasteInputs, readProfile, notesEnabled } from '../ai/profile.js';
-import { tastedWines, grapeExperience, repeatAnswers, styleOf } from '../ai/profileCore.js';
+import { composition, tastedWines, grapeExperience, repeatAnswers, styleOf } from '../ai/profileCore.js';
 
 const now = () => new Date().toISOString();
 
@@ -63,7 +63,7 @@ export async function buildGrapeExperience(wine) {
   const experience = grapeExperience(wine, rows);
   if (!input.enabled) return experience;
   const {data} = await readProfile(input);
-  const context = noteAdvice(data.notes, styleOf(wine));
+  const context = noteAdvice(data.notes, styleOf(wine), composition(wine).names);
   return context ? experience + '\n' + context : experience;
 }
 
