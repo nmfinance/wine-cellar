@@ -1,7 +1,9 @@
 import { db } from '../db.js';
 import { queueWine } from './wineries.js';
 import { askScoreOpinion } from '../api/ai.js';
-import { tastedWines, grapeExperience, repeatAnswers } from '../ai/profileCore.js';
+import { noteAdvice } from '../ai/tasteNotes.js';
+import { readTasteInputs, readProfile, notesEnabled } from '../ai/profile.js';
+import { tastedWines, grapeExperience, repeatAnswers, styleOf } from '../ai/profileCore.js';
 
 const now = () => new Date().toISOString();
 
@@ -55,11 +57,14 @@ export function listByWine(wineId) {
   return db.tastings.where('wineId').equals(wineId).sortBy('date');
 }
 
-export function buildGrapeExperience(wine) {
-  return db.transaction('r', db.wines, db.tastings, async () => {
-    const rows = tastedWines(await db.tastings.toArray(), await db.wines.toArray());
-    return grapeExperience(wine, rows);
-  });
+export async function buildGrapeExperience(wine) {
+  const input = await readTasteInputs();
+  const rows = tastedWines(input.tastings, input.wines);
+  const experience = grapeExperience(wine, rows);
+  if (!input.enabled) return experience;
+  const {data} = await readProfile(input);
+  const context = noteAdvice(data.notes, styleOf(wine));
+  return context ? experience + '\n' + context : experience;
 }
 
 // Отдельное поле дегустации не меняет баллы, списание или ответ сомелье.
@@ -77,7 +82,10 @@ export async function saveRepeatAnswer(tasting, answer) {
 // результат приедет в tasting.aiOpinion через liveQuery
 export function fireScoreOpinion(wine, tasting) {
   db.tastings.update(tasting.id, { aiOpinionPending: true }).catch(() => {});
-  askScoreOpinion(wine, tasting)
+  notesEnabled()
+    .then(enabled => askScoreOpinion(wine, enabled ? tasting : {
+      ...tasting, notesNow:null, aerationNotes:null, aiQuestions:[],
+    }))
     .then(async (res) => {
       if (res.ok && typeof res.data?.ai_score === 'number') {
         await db.tastings.update(tasting.id, {

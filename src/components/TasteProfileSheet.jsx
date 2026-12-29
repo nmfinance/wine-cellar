@@ -5,6 +5,7 @@ import { readProfile } from '../ai/profile.js';
 import { formatMean, formatTasteProfile, groupTitle, repeatAnswers } from '../ai/profileCore.js';
 import { pluralize } from '../utils/plural.js';
 import BottomSheet from './BottomSheet.jsx';
+import TasteNotes from './TasteNotes.jsx';
 
 const muted = 'text-[13px] leading-relaxed text-stone-600 dark:text-stone-400';
 const heading = 'mt-5 mb-2 text-sm font-semibold';
@@ -61,6 +62,7 @@ function Profile({ state }) {
       </p>
       <p className={'mt-1 ' + muted}>По последнему ответу для каждого вина. Пропуски не учитываются.</p>
     </div>}
+    <TasteNotes state={state} />
     {d.ratedCount < 3 && <p className={'mt-4 ' + muted}>Для сравнения нужны две группы хотя бы по три похожих вина. Чтобы оценка учитывалась, измени хотя бы один балл при дегустации.</p>}
     {primary && <>
       <h3 className={heading}>Что выделяется</h3>

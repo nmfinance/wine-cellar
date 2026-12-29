@@ -303,10 +303,13 @@ export async function restoreBackup(token, name, onProgress = null, confirmRepla
     if ((await collectionState()).revision !== revision) {
       throw new RestoreError('Коллекция изменилась. Повтори попытку.');
     }
+    // Старая копия не должна снова разрешить передачу заметок на этом устройстве.
+    const disabled = (await db.meta.get('tasteNotesEnabled'))?.value === false;
     for (const t of TABLES) {
       await db.table(t).clear();
       if (dump[t].length) await db.table(t).bulkAdd(dump[t]);
     }
+    if (disabled) await db.meta.put({key:'tasteNotesEnabled',value:false});
   });
   return { failedPhotos: 0 };
 }

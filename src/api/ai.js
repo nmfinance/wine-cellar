@@ -6,6 +6,7 @@ import {
   buildPromptS2,
   buildPromptS3,
   buildPromptS4,
+  buildNotePrompt,
   buildPromptS5,
   buildPromptS6,
   buildPromptS7,
@@ -55,13 +56,13 @@ export async function scanLabel(images, signal = null, prompt = PROMPT_S1) {
 }
 
 // Текстовый вызов /ai без фото
-async function askText(kind, prompt, timeoutMs = 30_000) {
+async function askText(kind, prompt, timeoutMs = 30_000, signal) {
   try {
     const res = await fetch(`${AI_URL}/ai`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-App-Key': APP_KEY },
       body: JSON.stringify({ kind, prompt }),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     return await res.json();
   } catch {
@@ -84,6 +85,10 @@ export const askTastingQuestions = (wine, grapeExperience, sommelierTips) =>
 
 // S4: мнение об оценке (после сохранения дегустации)
 export const askScoreOpinion = (wine, tasting) => askText('s4', buildPromptS4(wine, tasting));
+
+// S4b, отдельно от мнения о балле. Модель видит только заполненные записи.
+export const askNoteAnalysis = (documents, signal) =>
+  askText('s4', buildNotePrompt(documents), 60_000, signal);
 
 const hashBlobs = async (blobs) => {
   const buffers = await Promise.all(blobs.map((b) => b.arrayBuffer()));

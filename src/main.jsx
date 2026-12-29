@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.jsx';
 import { db } from './db.js';
+import { startNoteAnalysis } from './data/noteAnalysis.js';
 import { seedIfEmpty } from './data/seed.js';
 import { maybeAutoBackup } from './data/backup.js';
 import { backfillGeocode } from './data/wineries.js';
@@ -30,6 +31,7 @@ db.open()
     console.debug(`[db] pogreb открыта, версия схемы ${db.verno}`);
     // тема из meta (или системная) — до первого рендера контента
     initTheme();
+    startNoteAnalysis();
     const checkGeo = () => syncGeoPatch().catch(() => console.warn('[geo] повтор при следующем запуске'));
     checkGeo();
     window.addEventListener('online', checkGeo);

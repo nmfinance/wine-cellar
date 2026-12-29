@@ -1,5 +1,7 @@
 // P24.1. Чистый расчёт по текущим записям. За пределы устройства идёт
 // только formatTasteProfile, без wineId, ссылок, ответов и заметок.
+import { noteAdvice } from './tasteNotes.js';
+
 const colors = { white:'Белые', red:'Красные', rose:'Розовые', orange:'Оранжевые' };
 const sweetness = { dry:'сухие', semidry:'полусухие', semisweet:'полусладкие', sweet:'сладкие' };
 const clean = s => typeof s === 'string' ? s.trim().replace(/\s+/g,' ') : '';
@@ -45,7 +47,7 @@ function family(w) {
   if (w.sparkling) return 'Игристые';
   return colors[w.color] ? colors[w.color] + ' тихие' : 'Другие тихие';
 }
-function styleOf(w) {
+export function styleOf(w) {
   const sugar = sweetness[key(w.sweetness).replace(/[- ]/g,'')];
   return family(w) + (sugar ? ' · ' + sugar : ' · сладость неизвестна');
 }
@@ -214,6 +216,8 @@ export function formatTasteProfile(d) {
     lines.push([g.style,groupTitle(g),formatMean(g.avg) + ' (' + g.n + '), остальные сопоставимые ' +
       formatMean(g.baseline) + ' (' + g.otherCount + ')'].join(' · '));
   }
+  const reactions = noteAdvice(d.notes);
+  if (reactions) lines.push(reactions);
   if (d.budget) lines.push('Покупки вне ресторана, средняя половина цен — ' + d.budget + '.');
   lines.push('Учитывай только повторяющиеся наблюдения. Не переноси выводы о купаже на отдельный сорт, ' +
     'об игристом на тихое. Отмеченный аромат не означает симпатию. Наблюдения на одних и тех же винах могут пересекаться. Отказ от повтора не доказывает нелюбовь к стилю.');

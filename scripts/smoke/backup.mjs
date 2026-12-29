@@ -1,3 +1,4 @@
+import { prepareNotes } from '../../src/ai/tasteNotes.js'
 import { chromium } from 'playwright-core'
 import { preview } from 'vite'
 import { fileURLToPath } from 'node:url'
@@ -100,7 +101,9 @@ try {
   await button('В погреб').click()
   await page.waitForURL(/#\/wine\//)
   const review = {id:'test-review',wineId:page.url().split('/').pop(),totalScore:8,
-    changedFields:['score.taste'],wouldRepeat:'yes'}
+    changedFields:['score.taste'],wouldRepeat:'yes',notesNow:'Нравится баланс'}
+  const [{stamp}] = await prepareNotes([review])
+  review.tasteAnalysis = {stamp,signals:[{source:'now',trait:'balance',reaction:'like',start:0,length:review.notesNow.length}]}
   await page.evaluate(async data => {
     const db = await new Promise(resolve => {
       const req = indexedDB.open('pogreb')
@@ -189,6 +192,20 @@ try {
   await page.waitForFunction(()=>![...document.querySelectorAll('button')].some(b=>b.disabled))
   assert.deepEqual(await read(),before)
   console.log('Cancel OK')
+  // Отказ на устройстве должен пережить восстановление старого архива без этой настройки.
+  await page.evaluate(async () => {
+    const db = await new Promise(resolve => {
+      const req = indexedDB.open('pogreb')
+      req.onsuccess = () => resolve(req.result)
+    })
+    await new Promise((resolve,reject) => {
+      const tx = db.transaction('meta','readwrite')
+      tx.oncomplete = resolve
+      tx.onabort = () => reject(tx.error)
+      tx.objectStore('meta').put({key:'tasteNotesEnabled',value:false})
+    })
+    db.close()
+  })
   for (const dump of [legacy,original]) {
     page.once('dialog',d=>d.accept())
     const reload = page.waitForEvent('load')
@@ -197,9 +214,10 @@ try {
     const result = await read()
     assert.deepEqual(result.wines,dump.wines)
     assert.deepEqual(result.tastings,dump.tastings)
+    assert.equal(result.meta.find(row=>row.key==='tasteNotesEnabled')?.value,false)
     assert.equal(result.photos.length,dump.photos.length)
     if (dump === legacy) assert.deepEqual(result.photos[0].blob,[...picture])
-    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip with P24.1 reaction OK')
+    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip with reaction, note analysis and opt out OK')
   }
   // Repeat the phone case with 95 photos, three errors and one temporary outage.
   await page.evaluate(async bytes => {

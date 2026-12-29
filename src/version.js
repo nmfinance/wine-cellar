@@ -1,1 +1,1 @@
-export const release = 'P24.1';
+export const release = 'P24.2';

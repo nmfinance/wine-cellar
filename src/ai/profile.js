@@ -1,4 +1,5 @@
 import { db } from '../db.js';
+import { noteSummary, prepareNotes } from './tasteNotes.js';
 import { computeTasteProfileData, formatTasteProfile } from './profileCore.js';
 
 // Порог считается по разным оценённым винам, независимо от числа повторов.
@@ -10,15 +11,25 @@ export async function getPersonalThreshold() {
   return Number.isFinite(v) && v > 0 ? v : DEFAULT_PERSONAL_THRESHOLD;
 }
 
-// Все экраны и S5 получают один и тот же снимок, включая удаление и правки.
-export function readProfile() {
+export const notesEnabled = async () => (await db.meta.get('tasteNotesEnabled'))?.value !== false;
+
+export function readTasteInputs() {
   return db.transaction('r', db.wines, db.tastings, db.meta, async () => {
-    const [threshold,tastings,wines] = await Promise.all([
-      getPersonalThreshold(), db.tastings.toArray(), db.wines.toArray(),
+    const [threshold,tastings,wines,enabled,noteBudget] = await Promise.all([
+      getPersonalThreshold(), db.tastings.toArray(), db.wines.toArray(), notesEnabled(),
+      db.meta.get('tasteNotesWindow'),
     ]);
-    const data = computeTasteProfileData(tastings,wines);
-    return { data, threshold, personal:data.ratedCount >= threshold };
+    return {threshold,tastings,wines,enabled,noteBudget};
   });
+}
+
+// Вычисления с Web Crypto идут после транзакции IndexedDB.
+// При редактировании старый разбор исчезает сразу, до ответа на новый запрос.
+export async function readProfile(inputs) {
+  const {threshold,tastings,wines,enabled,noteBudget} = inputs ?? await readTasteInputs();
+  const data = computeTasteProfileData(tastings,wines);
+  if (enabled) data.notes = noteSummary(await prepareNotes(tastings),data.styles);
+  return { data, threshold, personal:data.ratedCount >= threshold, enabled, noteBudget };
 }
 
 // Метка для сохранённого совета и кэша. В ИИ отправляется только текст сводки.
