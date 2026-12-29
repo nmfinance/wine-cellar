@@ -349,7 +349,8 @@ export default function WineScreen() {
   const navigate = useNavigate();
   const location = useLocation();
   const fromMap = useRef(location.state?.fromMap).current;
-  const [savedTasting, setSavedTasting] = useState(location.state?.savedTasting);
+  const [savedTasting] = useState(location.state?.savedTasting);
+  const [repeatDismissed,setRepeatDismissed] = useState(false);
   const [tasteEvent,setTasteEvent] = useState(null);
   const [toast, setToast] = useState(null);
   // баннер свежего скана: 'history' | 'cellar' | 'wishlist' | null; гаснет при уходе
@@ -551,8 +552,8 @@ export default function WineScreen() {
         </div>
       </header>
 
-      {savedTasting && <RepeatQuestion tasting={tastings?.find(t => t.id === savedTasting)}
-        onDismiss={() => setSavedTasting(null)} />}
+      {savedTasting && !repeatDismissed && <RepeatQuestion tasting={tastings?.find(t => t.id === savedTasting)}
+        onDismiss={() => setRepeatDismissed(true)} />}
       {savedTasting && <TasteUpdate id={savedTasting} onOpen={setTasteEvent}/>}
       {tasteEvent && <TasteProfileSheet open initialEvent={tasteEvent} onClose={()=>setTasteEvent(null)}/>}
 

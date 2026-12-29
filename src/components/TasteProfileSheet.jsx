@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
 import { ChevronRight, X } from 'lucide-react';
-import { readPortrait } from '../data/portrait.js';
+import { readSommelier } from '../data/portrait.js';
+import Discoveries, { DiscoveryPreview } from './Discoveries.jsx';
 import { formatMean, formatTasteProfile, groupTitle, repeatAnswers } from '../ai/profileCore.js';
 import { pluralize } from '../utils/plural.js';
 import { Portrait, TasteChart } from './Portrait.jsx';
@@ -109,10 +110,16 @@ function Profile({ state }) {
 
 // Диалог поверх текущего экрана сохраняет уже выбранные фото винной карты.
 export default function TasteProfileSheet({ open, onClose, initialEvent }) {
-  const state = useLiveQuery(() => open ? readPortrait() : null, [open]);
-  const [past,setPast] = useState(!!initialEvent);
+  const state = useLiveQuery(() => open ? readSommelier() : null, [open]);
+  const [tab,setTab] = useState(initialEvent?.pair ? 'Открытия' : initialEvent ? 'История' : 'Портрет');
+  const [selected,setSelected] = useState(initialEvent?.pair);
   const dialog = useRef(null);
   const body = useRef(null);
+  function show(label,key) {
+    if (key) setSelected(key);
+    setTab(label);
+    body.current.scrollTop=0;
+  }
   useEffect(()=>{
     if (!open) return;
     const node = dialog.current;
@@ -133,16 +140,17 @@ export default function TasteProfileSheet({ open, onClose, initialEvent }) {
       {state && <p className={muted}>{n} {pluralize(n,'дегустация','дегустации','дегустаций')}
         {state.enabled ? ' · '+state.data.notes.total+' с заметками или ответами' : ' · анализ записей выключен'}</p>}
       <div className="mt-3 flex rounded-xl bg-stone-200/75 p-1 dark:bg-stone-800" role="group" aria-label="Раздел профиля">
-        {['Портрет','История'].map((label,i)=><button type="button" key={label} aria-pressed={past===!!i}
+        {['Портрет','Открытия','История'].map(label=><button type="button" key={label} aria-pressed={tab===label}
           className="min-h-11 flex-1 rounded-lg text-sm font-medium aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-wine-600 aria-pressed:shadow-sm dark:aria-pressed:bg-stone-900 dark:aria-pressed:text-wine-200"
-          onClick={()=>{setPast(!!i);body.current.scrollTop=0;}}>{label}</button>)}
+          onClick={()=>show(label)}>{label}</button>)}
       </div>
     </header>
     <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(24px,env(safe-area-inset-bottom))] wrap-anywhere">
       {!state ? <p role="status">Собираю портрет…</p> : <>
-        <div hidden={past} className="space-y-4">
+        <div hidden={tab!=='Портрет'} className="space-y-4">
           <Portrait state={state}/>
           {state.enabled && <Conversation state={state}/>}
+          {state.pairs.length>0 && <DiscoveryPreview pair={state.pairs[0]} onOpen={pair=>show('Открытия',pair)}/>}
           <Lesson state={state}/>
           <TasteChart state={state}/>
           <section className="rounded-2xl bg-white p-4 dark:bg-stone-900">
@@ -150,7 +158,8 @@ export default function TasteProfileSheet({ open, onClose, initialEvent }) {
             <Profile state={state}/>
           </section>
         </div>
-        <div hidden={!past}><TasteHistory state={state} initial={initialEvent}/></div>
+        {tab==='Открытия' && <Discoveries pairs={state.pairs} selected={selected}/>}
+        <div hidden={tab!=='История'}><TasteHistory state={state} initial={initialEvent}/></div>
       </>}
     </div>
   </dialog>;

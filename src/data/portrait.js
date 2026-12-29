@@ -2,6 +2,7 @@ import { db } from '../db.js';
 import { readTasteInputs, readProfile, notesEnabled } from '../ai/profile.js';
 import { formatTasteProfile, styleOf, composition } from '../ai/profileCore.js';
 import { portraitHistory } from '../ai/portrait.js';
+import { discoveries } from '../ai/discoveries.js';
 import { askSommelier } from '../api/ai.js';
 
 export async function readPortrait() {
@@ -10,6 +11,13 @@ export async function readPortrait() {
   const {wines,tastings,feedback} = inputs;
   const months = portraitHistory(tastings,wines,state.data.notes,feedback);
   return {...state,wines,tastings,months};
+}
+
+// Сопоставления остаются на устройстве. В контекст диалога их не передаём.
+export async function readSommelier() {
+  const [state,wineries] = await Promise.all([readPortrait(), db.wineries.toArray()]);
+  const pairs = discoveries(state.tastings,state.wines,wineries,state.data.notes);
+  return {...state,pairs};
 }
 
 export function changePreference(key,answer) {

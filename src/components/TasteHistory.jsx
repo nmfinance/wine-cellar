@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { milestones } from '../ai/portrait.js';
-import { readPortrait } from '../data/portrait.js';
+import { readSommelier } from '../data/portrait.js';
+import { DiscoveryPreview } from './Discoveries.jsx';
 import { accent, muted, rose, panel, choice, Citation, dateText } from './Portrait.jsx';
 
 const caption = (month,format='long') => new Date(month+'-15').toLocaleDateString('ru-RU',{month:format}).replace('.','');
@@ -58,13 +59,18 @@ export default function TasteHistory({state,initial}) {
   </section>;
 }
 
-// После сохранения ждём разбор, не блокируя карточку вина.
+// После сохранения показываем ровно одно наблюдение по этой записи.
 export function TasteUpdate({id,onOpen}) {
   const event = useLiveQuery(async ()=>{
-    const {months} = await readPortrait();
+    const {months,pairs} = await readSommelier();
+    const pair = pairs.find(p=>p.rows[0].t.id===id) || pairs.find(p=>p.rows[1].t.id===id);
+    if (pair) return {pair};
     return months.flatMap(m=>m.events).find(e=>e.tastingId===id && ['shift','steady','broader','repeat','mixed'].includes(e.kind)) || null;
   },[id]);
   if (!event) return null;
+  if (event.pair) return <div className="mx-4 my-3">
+    <DiscoveryPreview pair={event.pair} onOpen={pair=>onOpen({pair})}/>
+  </div>;
   return <button className={'mx-4 mb-3 block text-left text-sm '+rose} onClick={()=>onOpen({key:event.key,month:event.examples.at(-1)?.month})}>
     <span className={'block font-semibold '+accent}>Сомелье · {milestones[event.kind]} →</span>
     {event.title}. {event.body}

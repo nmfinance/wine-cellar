@@ -49,7 +49,7 @@ try {
   const button = name => page.getByRole('button',{name,exact:true})
   const open = path => page.goto(base + '#' + path)
   await open('/settings/backup')
-  await page.getByText('Версия P24.3.1',{exact:true}).waitFor()
+  await page.getByText('Версия P24.4.1',{exact:true}).waitFor()
   await page.evaluate(async () => {
     const db = await new Promise(resolve => {
       const req = indexedDB.open('pogreb')
