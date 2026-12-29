@@ -77,10 +77,8 @@ export function useSheetDrag(sheetRef, { onDown, onUp = null, enabled = true }) 
       }
       const h = el.getBoundingClientRect().height || 1;
       if (d.dir === 'down') {
-        setDragY((cur) => {
-          if (cur > h * 0.3 || d.vel > 0.5) onDown();
-          return 0; // transition класса доводит без рывка
-        });
+        setDragY(0);
+        if (d.lastY - d.startY > h * 0.3 || d.vel > 0.5) onDown();
       } else if (d.dir === 'up' && onUp) {
         const rise = d.startY - d.lastY;
         if (rise > 50 || d.vel < -0.5) onUp();

@@ -1,86 +1,76 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { searchAddress, forbidden } from '../api/geocode.js';
-import { confirmLocation, undoLocation } from '../data/wineries.js';
 import { hasPoint, trusted } from '../data/mapWines.js';
 
-export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState('');
-  const [choices, setChoices] = useState([]);
+function initialValue(w) {
+  const src = w.geoSource;
+  if (w.geoSuggestion?.geoSource?.query) return w.geoSuggestion.geoSource.query;
+  if (trusted(w) && src?.acceptedAt && !src.acceptedApproximation) return src.label || '';
+  if (w.siteAddress) return w.siteAddress;
+  const town = src?.locality || (src?.precision === 'locality' && src.label?.split(',')[0]);
+  return town ? town + ', ' : '';
+}
+
+// Один поиск по явной отправке. Изменение строки отменяет показ запоздалого ответа.
+export default function PlaceEditor({ winery: w, onSave, saving }) {
+  const proposal = w.geoSuggestion;
+  const [value, setValue] = useState(() => initialValue(w));
+  const [choices, setChoices] = useState(() => proposal && hasPoint(proposal)
+    ? [{ ...proposal, display_name: proposal.geoSource.label }] : []);
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const good = trusted(w);
-  const label = w.geoSource?.label || w.geoAudit?.label;
-  const btn = 'min-h-11 rounded-xl border border-stone-300 px-3 py-2 text-sm disabled:opacity-50 dark:border-stone-700';
-  const save = async row => {
-    setBusy(true);
-    try {
-      await confirmLocation(w, row);
-      setEditing(false);
-      setMessage('');
-      onSaved?.(row || w);
-    } catch { setMessage('Не удалось сохранить место. Открой карточку заново.'); }
-    finally { setBusy(false); }
-  };
-  const startEditing = () => {
-    const proposal = w.geoSuggestion;
-    if (proposal && hasPoint(proposal)) {
-      setValue(proposal.geoSource.query);
-      setChoices([{ ...proposal, display_name: proposal.geoSource.label }]);
-      setMessage('На контрэтикетке есть адрес. Нажми на него, если место верное.');
-    }
-    setEditing(true);
-    onExpand?.();
-  };
+  const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+
   const submit = async e => {
     e.preventDefault();
-    if (!value.trim() || busy) return;
-    setBusy(true);
+    if (!value.trim() || loading || saving) return;
+    const token = ++request.current;
+    setLoading(true);
     setChoices([]);
     setMessage('');
     try {
       const rows = await searchAddress(value, w.country);
-      const next = rows.filter(r => r.display_name && !forbidden(r));
+      if (token !== request.current) return;
+      const next = rows.filter(r => r.display_name && !forbidden(r) &&
+        !['waterway','leisure'].includes(r.category || r.class));
       setChoices(next);
-      setMessage(next.length ? 'Подтверди место, нажав на адрес' : 'Адрес не найден. Добавь населённый пункт и улицу.');
-    } catch { setMessage('Поиск недоступен. Проверь соединение и повтори.'); }
-    finally { setBusy(false); }
+      if (!next.length) setMessage('Адрес не найден. Добавь населённый пункт и улицу.');
+    } catch {
+      if (token === request.current) setMessage('Поиск недоступен. Проверь соединение и повтори.');
+    } finally {
+      if (token === request.current) setLoading(false);
+    }
   };
-  return <div className="my-2 text-sm">
-    {!editing ? <>
-      {good && label && <p className="text-xs text-stone-500 dark:text-stone-400">{label}</p>}
-      {!good && <p className="mb-2 text-red-700 dark:text-red-300">
-        {hasPoint(w) ? 'Приблизительное место' : w.needsGeocode ? 'Повторим поиск при подключении' : 'Адрес не подтверждён'}
-        {label && ' · ' + label}
-        {(w.geoReason || w.geoSource?.reason) && <span className="block text-xs">{w.geoReason || w.geoSource?.reason}</span>}
-      </p>}
-      <div className="flex flex-wrap items-center gap-2">
-        <button className={good ? 'py-1 text-xs text-stone-500 underline dark:text-stone-400' : btn}
-          disabled={busy} onClick={startEditing}>
-          {good ? 'Изменить адрес' : 'Ввести адрес'}
-        </button>
-        {!good && hasPoint(w) && <button className={btn} disabled={busy} onClick={() => save(null)}>Оставить здесь</button>}
-        {!good && <button disabled={busy} className="px-2 py-2" onClick={onLater}>Позже</button>}
-        {w.geoUndo && <button className="py-2 text-xs underline" disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try { await undoLocation(w); setMessage('Вернули прежнее место'); }
-            catch { setMessage('Точка уже изменилась. Открой карточку заново.'); }
-            finally { setBusy(false); }
-          }}>Отменить изменение точки</button>}
-      </div>
-    </> : <form onSubmit={submit}>
-      <input autoFocus aria-label="Адрес винодельни" placeholder="Город, улица, дом" maxLength={240}
-        className="w-full rounded-xl border border-stone-400 bg-transparent p-3 text-base"
-        value={value} disabled={busy} onChange={e => { setValue(e.target.value); setChoices([]); setMessage(''); }} />
-      <div className="mt-2 flex gap-2">
-        <button disabled={busy || !value.trim()} className={btn}>{busy ? 'Подожди…' : 'Найти адрес'}</button>
-        <button type="button" disabled={busy} onClick={() => { setEditing(false); setChoices([]); setMessage(''); }}>Отмена</button>
-      </div>
-      <a className="text-xs underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
-    </form>}
-    {message && <p role="status" className="my-2">{message}</p>}
-    {editing && choices.map((row,i) => <button key={i} disabled={busy}
-      className={btn + ' mb-2 w-full text-left'} onClick={() => save(row)}>{row.display_name}</button>)}
-  </div>;
+
+  return <form onSubmit={submit} className="mt-4 text-sm">
+    <input autoFocus aria-label="Адрес винодельни" placeholder="Город, улица, дом" maxLength={320}
+      enterKeyHint="search" autoComplete="off" disabled={saving}
+      className="min-h-12 w-full rounded-xl border border-stone-400 bg-transparent px-3 text-base outline-wine-400"
+      value={value} onFocus={e => e.target.setSelectionRange(value.length, value.length)}
+      onChange={e => {
+        request.current++;
+        setLoading(false);
+        setValue(e.target.value);
+        setChoices([]);
+        setMessage('');
+      }} />
+    {!choices.length && <button disabled={loading || saving || !value.trim()}
+      className="mt-3 min-h-11 w-full rounded-xl bg-wine-600 font-semibold text-white disabled:opacity-50 dark:bg-wine-400 dark:text-stone-950">
+      {loading ? 'Ищем…' : 'Найти адрес'}
+    </button>}
+    {message && <p role="status" className="my-3">{message}</p>}
+    {!!choices.length && <h3 className="my-3 font-semibold">Нажми на адрес, чтобы сохранить</h3>}
+    {choices.map((row,i) => <button key={i} type="button" disabled={saving}
+      className="flex min-h-12 w-full items-center justify-between gap-2 border-t border-stone-200 py-3 text-left dark:border-stone-700"
+      onClick={() => onSave(row)}>
+      <span className="min-w-0 wrap-anywhere">{row.display_name}
+        {['town','city','village','hamlet'].includes(row.type) &&
+          <small className="block text-stone-500 dark:text-stone-400">Только населённый пункт</small>}
+      </span>
+      <ChevronRight className="size-4 shrink-0" />
+    </button>)}
+    <a className="mt-3 block text-xs text-stone-600 underline dark:text-stone-400"
+      href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© Участники OpenStreetMap</a>
+  </form>;
 }

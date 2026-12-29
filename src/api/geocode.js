@@ -69,6 +69,8 @@ const reasons = {
 export function asPoint(r, query, verified = false, precision = null) {
   return { lat: r.lat, lng: r.lng, geoStatus: verified ? 'ok' : 'approximate',
     geoSource: { precision, reason: verified ? 'Совпали винодельня и местность' : reasons[precision],
+      locality: r.address?.village || r.address?.town || r.address?.city || r.address?.hamlet ||
+        (locality(r) ? r.name : null),
       aliases: site(r) ? fields(r) : [], label: r.display_name || r.name || query, query, verified,
       osmId: r.osm_id, osmType: r.osm_type, wikidata: r.extratags?.wikidata, at: new Date().toISOString() } };
 }

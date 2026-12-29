@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { HashRouter, Route, Routes } from 'react-router-dom';
+import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import UpdateToast from './components/UpdateToast.jsx';
 import CellarScreen from './screens/CellarScreen.jsx';
@@ -22,6 +22,7 @@ import WineListResultScreen from './screens/WineListResultScreen.jsx';
 import WineryScreen from './screens/WineryScreen.jsx';
 
 export default function App() {
+  const debug = new URLSearchParams(window.location.search).get('debug') === '1';
   return (
     <HashRouter>
       <div className="min-h-dvh bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
@@ -53,7 +54,7 @@ export default function App() {
               path="/map-check"
               element={
                 <Suspense fallback={null}>
-                  <MapCheckScreen />
+                  {debug ? <MapCheckScreen /> : <Navigate to="/map" replace />}
                 </Suspense>
               }
             />
@@ -61,7 +62,7 @@ export default function App() {
               path="/map-matrix"
               element={
                 <Suspense fallback={null}>
-                  <MapMatrixScreen />
+                  {debug ? <MapMatrixScreen /> : <Navigate to="/map" replace />}
                 </Suspense>
               }
             />

@@ -83,7 +83,6 @@ export function WineForm({
   const [f, setF] = useState(() => ({
     name: src?.name ?? '',
     wineryName: src?.wineryName ?? '',
-    productionAddress: src?.productionAddress ?? '',
     year: src?.year != null ? String(src.year) : '',
     nvFlag: src?.nvFlag ?? false,
     color: src?.color ?? 'red',
@@ -235,7 +234,6 @@ export function WineForm({
       let patch;
       if (mode === 'edit') {
         patch = { ...data };
-        if (wine.geoAmbiguous) patch.productionAddress = f.productionAddress.trim() || null;
         patch.confidence = null; // пользователь проверил поля — рамки и точки гаснут
         if (wine.status === 'cellar') {
           patch.quantity = f.quantity;
@@ -394,12 +392,6 @@ export function WineForm({
             ))}
           </datalist>
         </Field>
-
-        {wine?.geoAmbiguous && <Field label="Адрес производства">
-          <input className={inputCls} value={f.productionAddress} maxLength={240}
-            placeholder="Посёлок, улица, дом с контрэтикетки"
-            onChange={e => set('productionAddress', e.target.value)} />
-        </Field>}
 
         <Field label="Год" confKey="year" confidence={confidence}>
           <div className="flex items-center gap-3">

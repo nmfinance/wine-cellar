@@ -345,6 +345,7 @@ export default function WineScreen() {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
+  const fromMap = useRef(location.state?.fromMap).current;
   const [toast, setToast] = useState(null);
   // баннер свежего скана: 'history' | 'cellar' | 'wishlist' | null; гаснет при уходе
   const [scanBanner, setScanBanner] = useState(null);
@@ -791,14 +792,14 @@ export default function WineScreen() {
       {/* Глубже о вине (S6) */}
       <DeepBlock wine={wine} defaultOpen={!!scanBanner} />
 
-      {wine.wineryId && (
+      {(wine.wineryId || (!fromMap && onMap(wine, tastings?.length))) && (
         <div className="mx-4 mt-4 rounded-xl bg-white px-3 dark:bg-stone-900">
-          <button className="flex w-full items-center justify-between py-3 text-left text-sm"
+          {wine.wineryId && <button className="flex w-full items-center justify-between py-3 text-left text-sm"
             onClick={() => navigate('/winery/' + wine.wineryId)}>
             Паспорт проекта · {wine.wineryName}<ChevronRight className="size-4 shrink-0" />
-          </button>
-          {onMap(wine, tastings?.length) && <button className="flex items-center gap-2 pb-3 text-sm text-wine-600 dark:text-wine-400"
-            onClick={() => navigate('/map', { state: { wineryId: wine.wineryId } })}>
+          </button>}
+          {!fromMap && onMap(wine, tastings?.length) && <button className="flex min-h-11 items-center gap-2 text-sm text-wine-600 dark:text-wine-400"
+            onClick={() => navigate('/map', { state: { wineId: wine.id } })}>
             <MapPin className="size-4" /> На карте виноделен
           </button>}
         </div>

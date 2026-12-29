@@ -1,13 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
 import { getPassport, winesOfProject } from '../data/winerySites.js';
 import { refreshWineryInfo, loadPassport, isPassportLoading } from '../data/wineries.js';
 import WineryPhoto from '../components/WineryPhoto.jsx';
-import PlaceEditor from '../components/PlaceEditor.jsx';
-import { onMap, hasPoint } from '../data/mapWines.js';
+import { onMap } from '../data/mapWines.js';
 import { getScoreMode, wineScore } from '../data/settings.js';
 import { POSITIONING_LABEL } from '../components/WineryBlock.jsx';
 import { scoreBadgeClasses } from '../theme.js';
@@ -135,7 +134,7 @@ export default function WineryScreen() {
   const navigate = useNavigate();
   const [geekOpen, setGeekOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [later, setLater] = useState(false);
+  const fromMap = useLocation().state?.fromMap;
   const site = useLiveQuery(() => db.wineries.get(id), [id]);
   const winery = useLiveQuery(() => getPassport(id), [id]);
   useEffect(() => {
@@ -174,7 +173,7 @@ export default function WineryScreen() {
     }
   };
 
-  const visible = site && myWines?.some(w => w.wineryId === id && onMap(w, w.myScore != null));
+  const visible = !fromMap && site && myWines?.some(w => !w.sitePending && w.wineryId === id && onMap(w, w.myScore != null));
   // сопоставление вин хозяйства с винами пользователя (по нормализованному вхождению)
   const userMatch = (passportWine) => {
     const nm = String(passportWine.name ?? '').toLowerCase();
@@ -272,12 +271,8 @@ export default function WineryScreen() {
         )}
       </div>
 
-      {visible && <section className="mx-4 mt-3 rounded-xl bg-white px-3 py-2 dark:bg-stone-900">
-        {hasPoint(site) && <button className="py-2 text-sm text-wine-600 dark:text-wine-400"
-          onClick={() => navigate('/map', { state: { wineryId: id } })}>Показать на карте</button>}
-        {later ? <button className="block p-2 text-sm" onClick={() => setLater(false)}>Уточнить место</button> :
-          <PlaceEditor key={id} winery={site} onLater={() => setLater(true)} />}
-      </section>}
+      {visible && <button className="mx-4 mt-2 min-h-11 text-sm font-medium text-wine-600 dark:text-wine-400"
+        onClick={() => navigate('/map', { state: { wineryId: id } })}>На карте виноделен</button>}
 
       {/* known_level=minimal → компактный вид */}
       {minimal && (

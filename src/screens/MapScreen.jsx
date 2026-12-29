@@ -1,682 +1,207 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-// v5 — UMD с единственным default-экспортом (у v6 было наоборот: только named)
-import maplibregl from 'maplibre-gl';
-
-const { Map: MapLibreMap } = maplibregl;
-import 'maplibre-gl/dist/maplibre-gl.css';
 import { ArrowLeft, MapPinned, Search, X } from 'lucide-react';
-import { matchesQuery } from '../data/normalize.js';
-import PlaceEditor from '../components/PlaceEditor.jsx';
 import { mapEntries, hasPoint, trusted } from '../data/mapWines.js';
-import BottomSheet from '../components/BottomSheet.jsx';
-import { db } from '../db.js';
 import { usePageTitle } from '../utils/title.js';
 import { useSheetDrag } from '../utils/sheetDrag.js';
-import { scoreBadgeClasses } from '../theme.js';
-import { pluralize } from '../utils/plural.js';
-import WineRow from '../components/WineRow.jsx';
+import { useWineryMap } from '../map/useWineryMap.js';
+import MapDirectory, { directoryRows } from '../components/MapDirectory.jsx';
+import WineryCard, { UnlinkedWine } from '../components/WineryCard.jsx';
 
-import { FALLBACK_STYLE, LIGHT_STYLE, STYLE_TIMEOUT_MS, darkStyle, simpleStyle } from '../map/styles.js';
-import {
-  getMapMode,
-  getMapRoute,
-  getTileLoader,
-  makeTransformRequest,
-  setMapMode,
-  setMapRoute,
-  setTileLoader,
-} from '../api/mapRoute.js';
-import { aliases } from '../data/winerySites.js';
-import { ensureMainThreadProtocol } from '../map/mtProtocol.js';
-
-// пунктирное кольцо для approximate-точек (circle-слои не умеют dasharray)
-function dashedRingImage(size = 48) {
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const ctx = c.getContext('2d');
-  ctx.strokeStyle = '#ffffff';
-  ctx.lineWidth = 4;
-  ctx.setLineDash([5, 4]);
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
-  ctx.stroke();
-  return ctx.getImageData(0, 0, size, size);
+// Возврат из паспорта или вина восстанавливает только соответствующий вход
+// в историю. Новый вход из погреба снова показывает все хозяйства.
+const visits = new Map();
+const empty = [];
+function visit(location) {
+  if (visits.has(location.key)) return visits.get(location.key);
+  const state = { selected:location.state, countries:[] };
+  if (visits.size >= 12) visits.delete(visits.keys().next().value);
+  visits.set(location.key, state);
+  return state;
 }
 
-// P22.2: для history-вин статус по historyReason — скан не «выпит»
-const unlinkedReason = wine => wine.geoAmbiguous ? 'Несколько площадок' :
-  wine.pendingBackLabel || wine.sitePending ? 'Уточняем адрес' : 'Укажи винодельню';
+function fitMap(map, points) {
+  if (!points.length) return;
+  const lat = points.map(p => p.winery.lat);
+  const lng = points.map(p => p.winery.lng);
+  map.fitBounds([[Math.min(...lng), Math.min(...lat)], [Math.max(...lng), Math.max(...lat)]], {
+    padding: { top:140, left:38, right:38, bottom:56 }, maxZoom:11, duration:0,
+  });
+}
 
-const STATUS_LABEL = (w) =>
-  w.status === 'cellar'
-    ? `в погребе ×${w.quantity}`
-    : w.status === 'wishlist'
-      ? 'wishlist'
-      : w.historyReason === 'scanned'
-        ? 'отсканировано'
-        : w.historyReason === 'winelist'
-          ? 'из винной карты'
-          : w.historyReason === 'saved' ? 'из списка желаний' : 'выпито';
+const surface = 'bg-white/95 shadow-md backdrop-blur dark:bg-stone-900/95';
+const roundButton = 'flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm ' + surface;
 
 export default function MapScreen() {
   const navigate = useNavigate();
   const location = useLocation();
-  usePageTitle('Карта');
-  const containerRef = useRef(null);
-  const mapRef = useRef(null);
-  const geojsonRef = useRef({ type: 'FeatureCollection', features: [] });
-  const flownRef = useRef(false);
-  const [mapReady, setMapReady] = useState(false);
-  const [mapFailed, setMapFailed] = useState(false); // стиль не загрузился → серый fallback
-  const [debugError, setDebugError] = useState(null); // текст ошибки при ?debug=1
-  const retryRef = useRef(null);
-  const routeRef = useRef('direct'); // 'direct' | 'proxy' — маршрут тайлов (P21.3)
-  const loaderRef = useRef('worker'); // 'worker' | 'main' — загрузчик тайлов (P21.6)
-  const modeRef = useRef('full'); // 'full' | 'simple' — режим карты (P21.7)
-  const [sheetId, setSheetId] = useState(location.state?.wineryId || null);
-  const [sheetFull, setSheetFull] = useState(false);
-  const sheetRef = useRef(null);
-  // P22: поиск и фильтр стран — в памяти экрана, уход с карты сбрасывает
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [countryFilter, setCountryFilter] = useState([]); // [] = все страны
-  const [countrySheetOpen, setCountrySheetOpen] = useState(false);
+  usePageTitle('Карта виноделен');
+  const [session] = useState(() => visit(location));
+  const [selected, setSelected] = useState(session.selected);
+  const [expanded, setExpanded] = useState(false);
+  const [panel, setPanel] = useState(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState(session.countries);
+  const container = useRef(null);
+  const sheet = useRef(null);
+  const collection = useLiveQuery(mapEntries);
+  const entries = collection?.entries || empty;
+  const unlinked = collection?.unlinked || empty;
+  const rows = useMemo(() => directoryRows(entries,unlinked), [entries,unlinked]);
+  const countries = useMemo(() => [...new Set(rows.map(r => r.country).filter(Boolean))]
+    .sort((a,b) => a.localeCompare(b,'ru')), [rows]);
+  const filtered = filter.length ? rows.filter(r => filter.includes(r.country)) : rows;
+  const missing = filtered.filter(r => !r.placed);
+  const points = useMemo(() => entries.filter(({winery:w}) =>
+    hasPoint(w) && (!filter.length || filter.includes(w.country))), [entries,filter]);
+  const geojson = useMemo(() => ({
+    type:'FeatureCollection',
+    features: points.map(({winery:w}) => ({
+      type:'Feature', geometry:{ type:'Point', coordinates:[w.lng,w.lat] },
+      properties:{ id:w.id, color:trusted(w) ? '#16a34a' : '#dc2626', approximate:!trusted(w) },
+    })),
+  }), [points]);
 
-  const [unplacedOpen, setUnplacedOpen] = useState(false);
-  const { entries, unlinked = [] } = useLiveQuery(mapEntries) ?? {};
-  const points = useMemo(() => entries?.filter(p => hasPoint(p.winery)), [entries]);
-  const missing = (entries || []).filter(p => !hasPoint(p.winery));
-
-  const missingCount = missing.length + unlinked.length;
-  const shownPoints = useMemo(
-    () =>
-      countryFilter.length
-        ? (points ?? []).filter((p) => countryFilter.includes(p.winery.country))
-        : (points ?? []),
-    [points, countryFilter]
-  );
-
-  const geojson = useMemo(() => {
-    const features = (shownPoints ?? []).map(({ winery }) => ({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [winery.lng, winery.lat] },
-      properties: {
-        id: winery.id,
-        color: trusted(winery) ? '#16a34a' : '#dc2626',
-        approximate: !trusted(winery),
-      },
-    }));
-    return { type: 'FeatureCollection', features };
-  }, [shownPoints]);
-  geojsonRef.current = geojson;
-
-  // P22: поиск одним запросом по двум сущностям (винодельни + вина)
-  const wineriesAll = useMemo(() => entries?.map(p => p.winery) || [], [entries]);
-  const winesAll = useMemo(() => entries?.flatMap(p => p.wines) || [], [entries]);
-  const suggestions = useMemo(() => {
-    const q = searchQuery.trim();
-    if (!q) return [];
-    const out = [];
-    for (const w of wineriesAll) {
-      if (matchesQuery([w.name, ...aliases(w)], q)) {
-        out.push({ kind: 'winery', id: w.id, title: w.name, hasPoint: hasPoint(w) });
-      }
-    }
-    for (const w of winesAll) {
-      if (matchesQuery([w.name, w.wineryName], q)) {
-        const winery = w.wineryId ? wineriesAll.find((x) => x.id === w.wineryId) : null;
-        out.push({
-          kind: 'wine',
-          id: w.id,
-          title: w.name,
-          sub: w.wineryName || null,
-          wineryId: winery?.id ?? null,
-          hasPoint: winery && hasPoint(winery),
-        });
-      }
-    }
-    for (const w of unlinked) {
-      if (matchesQuery([w.name, w.wineryName], q)) {
-        out.push({ kind: 'unlinked', id: w.id, title: w.name, sub: unlinkedReason(w) });
-      }
-    }
-    return out.slice(0, 6);
-  }, [searchQuery, wineriesAll, winesAll, unlinked]);
-
-  const pickSuggestion = s => {
-    setSearchOpen(false);
-    setSearchQuery('');
-    setUnplacedOpen(false);
-    if (s.kind === 'unlinked') return navigate(`/wine/${s.id}/edit`);
-    const id = s.kind === 'wine' ? s.wineryId : s.id;
-    const w = wineriesAll.find(x => x.id === id);
-    if (!w) return;
-    if (countryFilter.length && !countryFilter.includes(w.country)) setCountryFilter([]);
-    setSheetFull(false);
-    setSheetId(id);
-    if (hasPoint(w)) mapRef.current?.flyTo({ center: [w.lng, w.lat], zoom: 12, padding: { bottom: 260 } });
-  };
-
-  // страны для фильтра — из виноделен НА КАРТЕ, по алфавиту
-  const countries = useMemo(
-    () =>
-      [...new Set((points ?? []).map((p) => p.winery.country).filter(Boolean))].sort(
-        new Intl.Collator('ru').compare
-      ),
-    [points]
-  );
-
-  // --- карта: слои перевешиваются на каждый style.load; при провале стиля
-  // инстанс ПЕРЕСОЗДАЁТСЯ (setStyle поверх упавшего начального стиля MapLibre
-  // молча игнорирует — проверено в P21.1) ---
-  useEffect(() => {
-    let disposed = false;
-    let fellBack = false;
-    let styleArrived = false; // style.load текущей попытки дошёл
-    let styleTimer = null;
-
-    const effectiveStyle = () => {
-      const dark = document.documentElement.classList.contains('dark');
-      if (modeRef.current === 'simple') return simpleStyle(dark);
-      return dark ? darkStyle() : LIGHT_STYLE;
-    };
-
-    const addLayers = (map) => {
-      if (map.getSource('wineries')) return;
-      map.addSource('wineries', {
-        type: 'geojson',
-        data: geojsonRef.current,
-        cluster: true,
-        clusterRadius: 50,
-      });
-      map.addLayer({
-        id: 'clusters',
-        type: 'circle',
-        source: 'wineries',
-        filter: ['has', 'point_count'],
-        paint: {
-          'circle-color': '#5c262d',
-          'circle-radius': 16,
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-        },
-      });
-      // число в кластере: только если у стиля есть глифы (fallback их не имеет)
-      if (map.getStyle().glyphs) {
-        map.addLayer({
-          id: 'cluster-count',
-          type: 'symbol',
-          source: 'wineries',
-          filter: ['has', 'point_count'],
-          layout: {
-            'text-field': ['get', 'point_count_abbreviated'],
-            'text-font': ['Noto Sans Regular'],
-            'text-size': 13,
-          },
-          paint: { 'text-color': '#ffffff' },
-        });
-      }
-      map.addLayer({
-        id: 'points',
-        type: 'circle',
-        source: 'wineries',
-        filter: ['!', ['has', 'point_count']],
-        paint: {
-          'circle-color': ['get', 'color'],
-          'circle-radius': 8,
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#ffffff',
-        },
-      });
-      if (!map.hasImage('dashed-ring')) {
-        map.addImage('dashed-ring', dashedRingImage(), { pixelRatio: 2 });
-      }
-      map.addLayer({
-        id: 'points-approximate',
-        type: 'symbol',
-        source: 'wineries',
-        filter: ['all', ['!', ['has', 'point_count']], ['==', ['get', 'approximate'], true]],
-        layout: { 'icon-image': 'dashed-ring', 'icon-allow-overlap': true, 'icon-size': 1 },
-      });
-      setMapReady(true);
-    };
-
-    // P21.1: единый путь деградации — сетевой отказ, битый стиль и таймаут.
-    // P21.3: первая ступень — переключиться на резервный маршрут через шлюз;
-    // если упал уже и он — серый fallback с живыми точками и «Повторить».
-    const failToFallback = () => {
-      if (fellBack || disposed) return;
-      clearTimeout(styleTimer);
-      if (routeRef.current === 'direct') {
-        routeRef.current = 'proxy';
-        setMapRoute('proxy'); // meta запоминает — следующие сессии сразу через шлюз
-        armStyleTimeout();
-        spawn(effectiveStyle());
-        return;
-      }
-      fellBack = true;
-      setMapFailed(true);
-      spawn(FALLBACK_STYLE);
-    };
-    const armStyleTimeout = () => {
-      styleArrived = false;
-      clearTimeout(styleTimer);
-      styleTimer = setTimeout(() => {
-        if (!styleArrived && !disposed) failToFallback();
-      }, STYLE_TIMEOUT_MS);
-    };
-
-    // P21.5–P21.7: вотчдог уровня тайлов — стиль загрузился, но источники
-    // не доехали до idle за 12 с. Эскалация: шаг 1 — резервный маршрут
-    // (proxy), шаг 2 — загрузка главным потоком (mt://), шаг 3 — упрощённый
-    // растровый режим, дальше — баннер «Повторить» без циклов.
-    let tileWatchdogTimer = null;
-    const escalationStep = () =>
-      modeRef.current === 'simple'
-        ? 3
-        : routeRef.current === 'direct'
-          ? 0
-          : loaderRef.current === 'worker'
-            ? 1
-            : 2;
-    const armTileWatchdog = (map, styleArg) => {
-      if (styleArg === FALLBACK_STYLE) return;
-      clearTimeout(tileWatchdogTimer);
-      tileWatchdogTimer = setTimeout(() => {
-        if (disposed || fellBack || mapRef.current !== map) return;
-        // P21.10: критерий залипания — тайлы не доставлены (areTilesLoaded).
-        // isSourceLoaded в v5 отстаёт от фактической доставки и эскалировал
-        // работающую карту; локальный geojson точек сюда не влияет.
-        let stuck = false;
-        try {
-          stuck = !map.areTilesLoaded();
-        } catch {
-          stuck = false;
-        }
-        if (!stuck) return;
-        const step = escalationStep();
-        if (step === 0) {
-          routeRef.current = 'proxy';
-          setMapRoute('proxy');
-        } else if (step === 1) {
-          loaderRef.current = 'main';
-          setTileLoader('main');
-        } else if (step === 2) {
-          modeRef.current = 'simple';
-          setMapMode('simple');
-        } else {
-          // все ступени исчерпаны — честный баннер, карта остаётся как есть
-          setMapFailed(true);
-          return;
-        }
-        armStyleTimeout();
-        spawn(effectiveStyle());
-      }, 12_000);
-      map.on('idle', () => {
-        clearTimeout(tileWatchdogTimer);
-      });
-    };
-
-    // создать (или пересоздать) инстанс карты с данным стилем
-    const spawn = (styleArg) => {
-      const prev = mapRef.current;
-      const view = prev ? { center: prev.getCenter(), zoom: prev.getZoom() } : null;
-      prev?.remove();
-      setMapReady(false);
-
-      const map = new MapLibreMap({
-        container: containerRef.current,
-        style: styleArg,
-        center: view?.center ?? [15, 46],
-        zoom: view?.zoom ?? 3.2,
-        attributionControl: { compact: true }, // атрибуция OSM/OpenFreeMap обязательна
-        // proxy: запросы через шлюз; main: Tile/Glyphs через mt:// (P21.6)
-        transformRequest: makeTransformRequest(routeRef, loaderRef),
-      });
-      mapRef.current = map;
-      if (import.meta.env.DEV) window.__map = map; // для консольной отладки
-
-      map.on('style.load', () => {
-        styleArrived = true;
-        clearTimeout(styleTimer);
-        addLayers(map);
-        armTileWatchdog(map, styleArg);
-      });
-      map.on('error', (e) => {
-        const msg = String(e.error?.message ?? e.error ?? 'map error');
-        console.error('[map]', msg);
-        if (new URLSearchParams(window.location.search).has('debug')) setDebugError(msg);
-        // ошибка уровня стиля до его загрузки → сразу fallback, не ждём таймаут
-        if (!fellBack && !styleArrived && /style|Failed to fetch|NetworkError|AJAXError/i.test(msg)) {
-          failToFallback();
-        }
-      });
-
-      map.on('click', 'clusters', async (e) => {
-        const feature = e.features[0];
-        const zoom = await map.getSource('wineries').getClusterExpansionZoom(feature.properties.cluster_id);
-        map.easeTo({ center: feature.geometry.coordinates, zoom: zoom + 0.5 });
-      });
-      map.on('click', 'points', (e) => {
-        const id = e.features[0].properties.id;
-        setSheetFull(false);
-        setSheetId(id);
-        map.easeTo({ center: e.features[0].geometry.coordinates, padding: { bottom: 260 } });
-      });
-      map.on('mouseenter', 'points', () => (map.getCanvas().style.cursor = 'pointer'));
-      map.on('mouseleave', 'points', () => (map.getCanvas().style.cursor = ''));
-
-      armStyleTimeout(); // fallback-JSON загрузится мгновенно и снимет таймер
-      return map;
-    };
-
-    // «Повторить»: свежий инстанс с настоящим стилем текущей темы
-    retryRef.current = () => {
-      if (disposed) return;
-      fellBack = false;
-      setMapFailed(false);
-      spawn(effectiveStyle());
-    };
-
-    // маршрут, загрузчик и режим карты читаются из meta ДО первого spawn
-    ensureMainThreadProtocol();
-    (async () => {
-      // P21.10: одноразовая миграция после возврата вектора (maplibre v5) —
-      // выставленные эскалацией P21.5–P21.8 обходы сбрасываются в дефолты;
-      // если вектор всё ещё мёртв, лесенка вотчдога вернёт всё сама
-      const migrated = await db.meta.get('v5MigrationDone');
-      if (!migrated) {
-        await db.meta.put({ key: 'v5MigrationDone', value: true });
-        if ((await getMapMode()) !== 'full' || (await getMapRoute()) !== 'direct') {
-          await Promise.all([setMapMode('full'), setMapRoute('direct'), setTileLoader('worker')]);
-        }
-      }
-      const [route, loader, mode] = await Promise.all([getMapRoute(), getTileLoader(), getMapMode()]);
-      routeRef.current = route;
-      loaderRef.current = loader;
-      modeRef.current = mode;
-      if (!disposed) spawn(effectiveStyle());
-    })();
-
-    // переключение темы вживую: событие от applyTheme (настройка или ОС)
-    const onTheme = () => {
-      if (fellBack || disposed) return;
-      armStyleTimeout();
-      mapRef.current?.setStyle(effectiveStyle());
-    };
-    window.addEventListener('themechange', onTheme);
-
-    return () => {
-      disposed = true;
-      clearTimeout(styleTimer);
-      clearTimeout(tileWatchdogTimer);
-      window.removeEventListener('themechange', onTheme);
-      mapRef.current?.remove();
-      mapRef.current = null;
-    };
+  const entry = selected && entries.find(e => e.winery.id === selected.wineryId ||
+    (selected.wineId && e.wines.some(w => w.id === selected.wineId)));
+  const wine = selected?.wineId && unlinked.find(w => w.id === selected.wineId);
+  const opened = !!(entry || wine);
+  const pick = useCallback(target => {
+    setPanel(null);
+    setQuery('');
+    setExpanded(false);
+    setSelected(target);
   }, []);
-
-  // реактивные данные: setData без пересоздания карты
-  useEffect(() => {
-    const map = mapRef.current;
-    if (map && mapReady && map.getSource('wineries')) {
-      map.getSource('wineries').setData(geojson);
-    }
-  }, [geojson, mapReady]);
+  const close = useCallback(() => pick(null), [pick]);
+  const expand = useCallback(() => setExpanded(true), []);
+  const drag = useSheetDrag(sheet, { onDown:close, onUp:expanded ? null : expand, enabled:opened });
+  const { map, status, error, retry } = useWineryMap(container, geojson, session, pick);
+  const list = status === 'offline' || status === 'failed' || status === 'retrying';
+  const emptyCellar = collection && !rows.length;
 
   useEffect(() => {
-    const target = location.state?.wineryId;
-    if (!target || flownRef.current || !entries) return;
-    const w = entries.find(p => p.winery.id === target)?.winery;
-    if (!w) return;
-    if (sheetId !== target) return;
-    if (mapReady && hasPoint(w)) {
-      mapRef.current.flyTo({ center: [w.lng, w.lat], zoom: 12, padding: { bottom: 260 } });
+    session.selected = selected;
+    session.countries = filter;
+    if (!selected) session.focus = null;
+  }, [session,selected,filter]);
+
+  useEffect(() => {
+    if (map) map.setFilter('selected', ['==', ['get', 'id'], entry?.winery.id || '']);
+  }, [map,entry?.winery.id]);
+
+  useEffect(() => {
+    if (!map || !collection) return;
+    const w = entry?.winery;
+    const scope = JSON.stringify(filter);
+    if (w && hasPoint(w)) {
+      const focus = [w.id, w.lat, w.lng].join('/');
+      if (session.focus !== focus) {
+        const nearby = points.some(({winery:other}) => other.id !== w.id &&
+          Math.abs(other.lat - w.lat) < 0.01 && Math.abs(other.lng - w.lng) < 0.01);
+        map.easeTo({ center:[w.lng,w.lat], zoom:Math.max(map.getZoom(),nearby ? 15 : 12),
+          offset:[0, -Math.min(135, window.innerHeight * 0.16)], duration:session.view ? 300 : 0 });
+        session.focus = focus;
+      }
+    } else if (points.length && (!session.view || session.scope !== scope || (w && session.focus))) {
+      session.focus = null;
+      fitMap(map, points);
     }
-    flownRef.current = mapReady;
-  }, [mapReady, entries, sheetId, location.state?.wineryId]);
+    session.scope = scope;
+  }, [collection, entry, filter,map,points,session]);
 
-  const entry = entries?.find(p => p.winery.id === sheetId);
+  useEffect(() => {
+    const escape = e => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown',escape);
+    return () => window.removeEventListener('keydown',escape);
+  }, [close]);
 
-  // свайпы шита (P22.1 — через useSheetDrag): вверх — на весь экран,
-  // вниз — свернуть/закрыть; скролл контента уважается, PTR не дёргается
-  const sheetDragY = useSheetDrag(sheetRef, {
-    onDown: () => {
-      if (sheetFull) setSheetFull(false);
-      else setSheetId(null);
-    },
-    onUp: () => setSheetFull(true),
-    // элемент шита существует только при entry — deps хука
-    // должны перевзвестись, когда он смонтируется
-    enabled: !!(entry),
-  });
+  function openPanel(kind) {
+    close();
+    setPanel(kind);
+  }
+  function toggleCountry(country) {
+    setFilter(prev => prev.includes(country) ? prev.filter(c => c !== country) : [...prev,country]);
+  }
+  const search = panel === 'search';
+  const filterLabel = filter.length ? filter[0] + (filter.length > 1 ? ' +' + (filter.length-1) : '') : 'Поиск по карте';
 
-  return (
-    <div className="fixed inset-0">
-      <div ref={containerRef} className="h-full w-full" />
+  return <main className="fixed inset-0 bg-stone-100 dark:bg-stone-950">
+    <div ref={container} className="h-full w-full" />
+    <header className="absolute inset-x-0 top-0 z-10 flex min-h-14 items-center justify-between bg-white px-3 pt-[env(safe-area-inset-top)] dark:bg-stone-950">
+      <button onClick={() => navigate(-1)} className="flex min-h-11 items-center gap-2 pr-2 text-sm font-semibold">
+        <ArrowLeft className="size-4" /> Карта виноделен
+      </button>
+      {collection && <span className="text-xs text-stone-600 dark:text-stone-400">На карте · {points.length}</span>}
+    </header>
 
-      {/* Шапка поверх карты */}
-      <header className="absolute top-0 right-0 left-0 flex items-center justify-between bg-gradient-to-b from-stone-50/95 to-transparent px-2 pt-2 pb-6 dark:from-stone-950/95">
-        <button
-          onClick={() => navigate(-1)}
-          className="flex items-center gap-1 rounded-lg bg-white/80 px-3 py-2 text-sm font-medium text-wine-600 backdrop-blur dark:bg-stone-900/80 dark:text-wine-400"
-        >
-          <ArrowLeft className="size-4" /> Карта виноделен
+    <div className="pointer-events-none absolute inset-x-0 top-[calc(3.5rem+env(safe-area-inset-top))] bottom-0 flex flex-col">
+      {!panel && <div className="pointer-events-auto z-10 mx-auto flex w-full max-w-[500px] gap-2 p-3">
+        <button onClick={() => openPanel('search')} aria-label="Поиск" className={roundButton + ' min-w-0 flex-1'}>
+          <Search className="size-4 shrink-0" /><span className="truncate">{filterLabel}</span>
         </button>
-        {points && (
-          <span className="rounded-full bg-white/80 px-2.5 py-1 text-xs text-stone-600 backdrop-blur dark:bg-stone-900/80 dark:text-stone-300">
-            {countryFilter.length
-              ? `${shownPoints.length} из ${points.length} ${pluralize(points.length, 'винодельни', 'виноделен', 'виноделен')}`
-              : `На карте · ${points.length}`}
-          </span>
-        )}
-      </header>
+        {!!missing.length && <button className={roundButton + ' shrink-0 text-[13px] font-medium'}
+          onClick={() => missing.length === 1 ? pick(missing[0].target) : openPanel('missing')}>Без точки · {missing.length}</button>}
+      </div>}
 
-      {/* P22: поиск + фильтр стран поверх карты */}
-      <div className="absolute top-14 right-2 left-2 z-10">
-        <div className="flex items-center gap-2">
-          {searchOpen ? (
-            <div className="flex flex-1 items-center gap-1 rounded-full bg-white/95 py-1 pr-1 pl-3 shadow backdrop-blur dark:bg-stone-900/95">
-              <Search className="size-4 shrink-0 text-stone-400" />
-              <input
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Винодельня или вино"
-                className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none"
-              />
-              <button
-                onClick={() => {
-                  setSearchOpen(false);
-                  setSearchQuery('');
-                }}
-                aria-label="Закрыть поиск"
-                className="grid size-7 place-items-center rounded-full text-stone-500"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-          ) : (
-            <button
-              onClick={() => setSearchOpen(true)}
-              aria-label="Поиск"
-              className="grid size-9 shrink-0 place-items-center rounded-full bg-white/90 text-stone-600 shadow backdrop-blur dark:bg-stone-900/90 dark:text-stone-300"
-            >
-              <Search className="size-4" />
-            </button>
-          )}
-          {!searchOpen && missingCount > 0 && (
-            <button onClick={() => setUnplacedOpen(true)}
-              className="rounded-full bg-white px-3 py-2 text-xs font-medium text-red-700 shadow dark:bg-stone-900 dark:text-red-300">
-              Без точки · {missingCount}
-            </button>
-          )}
-          <button
-            onClick={() => setCountrySheetOpen(true)}
-            className={`shrink-0 rounded-full px-3 py-1.5 text-[13px] shadow backdrop-blur ${
-              countryFilter.length
-                ? 'bg-wine-600 text-white dark:bg-wine-400 dark:text-stone-950'
-                : 'bg-white/90 text-stone-600 dark:bg-stone-900/90 dark:text-stone-300'
-            }`}
-          >
-            {countryFilter.length
-              ? `${countryFilter[0]}${countryFilter.length > 1 ? ` +${countryFilter.length - 1}` : ''}`
-              : 'Все страны'}
-          </button>
+      {list && !panel && <div className="pointer-events-auto mx-auto flex min-h-0 w-full max-w-[500px] flex-1 flex-col rounded-t-2xl bg-white px-4 dark:bg-stone-900">
+        <div role="status" className="flex min-h-12 items-center justify-between gap-2 text-sm text-stone-600 dark:text-stone-300">
+          {status === 'offline' ? 'Без интернета · сохранённые места' :
+            status === 'retrying' ? 'Загружаем карту…' : 'Карта временно недоступна'}
+          {status === 'failed' && <button onClick={retry} className="min-h-11 font-medium text-wine-600 dark:text-wine-400">Повторить</button>}
         </div>
-        {searchOpen && suggestions.length > 0 && (
-          <div className="mt-1 overflow-hidden rounded-xl bg-white/95 shadow-lg backdrop-blur dark:bg-stone-900/95">
-            {suggestions.map((s) => (
-              <button
-                key={`${s.kind}:${s.id}`}
-                onClick={() => pickSuggestion(s)}
-                className="flex w-full items-center gap-2 border-b border-stone-100 px-3 py-2.5 text-left last:border-0 dark:border-stone-800"
-              >
-                <span className="shrink-0">{s.kind === 'winery' ? '🏛' : '🍷'}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm">{s.title}</span>
-                  {s.sub && (
-                    <span className="block truncate text-[11px] text-stone-400">{s.sub}</span>
-                  )}
-                </span>
-                {!s.hasPoint && (
-                  <span className="shrink-0 text-[11px] text-stone-400">не на карте</span>
-                )}
-              </button>
-            ))}
+        {!emptyCellar && <div className="overflow-y-auto overscroll-contain pb-6">
+          <MapDirectory rows={filtered} pick={pick} />
+        </div>}
+      </div>}
+
+      {panel && <>
+        <button aria-label="Закрыть список" className="pointer-events-auto absolute inset-0 bg-black/20" onClick={close} />
+        <section className={'pointer-events-auto relative mx-auto mt-2 flex min-h-0 w-[calc(100%-1.5rem)] max-w-[476px] flex-col rounded-2xl px-4 pb-2 ' + surface}>
+          <div className="flex min-h-14 items-center gap-2 border-b border-stone-200 dark:border-stone-700">
+            {search ? <>
+              <Search className="size-4 shrink-0 text-stone-500" />
+              <input type="search" autoFocus aria-label="Поиск по карте" placeholder="Вино, винодельня, место"
+                className="min-h-11 min-w-0 flex-1 bg-transparent text-base outline-none"
+                value={query} onChange={e => setQuery(e.target.value)} />
+            </> : <h2 className="flex-1 font-semibold">Винодельни без точки</h2>}
+            <button onClick={close} aria-label={search ? 'Закрыть поиск' : 'Закрыть список виноделен'}
+              className="-mr-2 grid size-11 shrink-0 place-items-center"><X className="size-5" /></button>
           </div>
-        )}
-      </div>
-
-      {mapFailed && (
-        <div className="absolute top-[6.5rem] left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-amber-100 py-1 pr-1 pl-3 text-[12px] whitespace-nowrap text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-          Не удалось загрузить карту
-          <button
-            onClick={() => retryRef.current?.()}
-            className="rounded-full bg-amber-600 px-2.5 py-1 font-medium text-white"
-          >
-            Повторить
-          </button>
-        </div>
-      )}
-      {debugError && (
-        <p className="absolute top-24 left-1/2 max-w-[90%] -translate-x-1/2 truncate rounded-lg bg-red-600/90 px-3 py-1.5 text-[11px] text-white">
-          {debugError}
-        </p>
-      )}
-
-      <BottomSheet open={unplacedOpen} onClose={() => setUnplacedOpen(false)} title="Винодельни без точки">
-        <div className="max-h-[65dvh] overflow-y-auto p-4">
-          {missing.map(({ winery }) => <button key={winery.id} className="block w-full py-3 text-left"
-            onClick={() => pickSuggestion(winery)}>{winery.name}</button>)}
-          {unlinked.map(w => <button key={w.id} className="block w-full py-3 text-left"
-            onClick={() => pickSuggestion({ kind: 'unlinked', id: w.id })}>{w.name} · {unlinkedReason(w)}</button>)}
-        </div>
-      </BottomSheet>
-
-      {/* P22: фильтр стран — механика фасетов */}
-      <BottomSheet
-        open={countrySheetOpen}
-        onClose={() => setCountrySheetOpen(false)}
-        title="Страны"
-      >
-        <div className="p-4 pb-6">
-          <div className="flex flex-wrap gap-1.5">
-            {countries.map((c) => {
-              const active = countryFilter.includes(c);
-              return (
-                <button
-                  key={c}
-                  onClick={() =>
-                    setCountryFilter((cur) =>
-                      active ? cur.filter((x) => x !== c) : [...cur, c]
-                    )
-                  }
-                  className={`rounded-full border px-3 py-1.5 text-sm transition-colors ${
-                    active
-                      ? 'border-wine-600 bg-wine-600 text-white dark:border-wine-400 dark:bg-wine-400 dark:text-stone-950'
-                      : 'border-stone-300 text-stone-700 dark:border-stone-600 dark:text-stone-300'
-                  }`}
-                >
-                  {c}
-                </button>
-              );
-            })}
+          {search && !!countries.length && <div className="flex shrink-0 gap-1.5 overflow-x-auto py-2 text-sm">
+            <button className="min-h-10 shrink-0 rounded-full bg-stone-100 px-3 dark:bg-stone-800"
+              aria-pressed={filter.length === 0} onClick={() => setFilter([])}>Все</button>
+            {countries.map(country => <button key={country} onClick={() => toggleCountry(country)}
+              aria-pressed={filter.includes(country)}
+              className="min-h-10 shrink-0 rounded-full border border-stone-300 px-3 aria-pressed:border-transparent aria-pressed:bg-wine-600 aria-pressed:text-white dark:border-stone-700 dark:aria-pressed:bg-wine-400 dark:aria-pressed:text-stone-950">
+              {country}
+            </button>)}
+          </div>}
+          <div className="min-h-0 overflow-y-auto overscroll-contain">
+            <MapDirectory rows={search ? filtered : missing} query={query} pick={pick} />
           </div>
-          {countryFilter.length > 0 && (
-            <button
-              onClick={() => setCountryFilter([])}
-              className="mt-3 w-full rounded-lg border border-stone-300 py-2 text-sm font-medium text-stone-700 dark:border-stone-600 dark:text-stone-300"
-            >
-              Сбросить
-            </button>
-          )}
-        </div>
-      </BottomSheet>
-
-
-      {/* Пустое состояние */}
-      {entries?.length === 0 && (
-        <div className="pointer-events-none absolute inset-0 grid place-items-center px-10">
-          <div className="rounded-2xl bg-white/90 p-4 text-center text-sm text-stone-600 backdrop-blur dark:bg-stone-900/90 dark:text-stone-300">
-            <MapPinned className="mx-auto mb-2 size-8 text-wine-600 dark:text-wine-400" />
-            Добавь вино в погреб или запиши дегустацию. Винодельню найдём автоматически.
+        </section>
+      </>}
+      {!panel && (emptyCellar || (!list && collection && !points.length)) &&
+        <div className="absolute inset-0 grid place-items-center px-8">
+          <div className={'max-w-sm rounded-2xl p-4 text-center text-sm ' + surface}>
+            <MapPinned className="mx-auto mb-2 size-7 text-wine-600 dark:text-wine-400" />
+            {emptyCellar ? 'Добавь вино в погреб или запиши дегустацию. Винодельню найдём автоматически.'
+              : 'Пока нет координат. Открой «Без точки», чтобы уточнить место.'}
           </div>
-        </div>
-      )}
-
-      {/* Шит винодельни поверх живой карты */}
-      {entry && (
-        <div
-          className={`absolute right-0 bottom-0 left-0 z-20 mx-auto max-w-[480px] rounded-t-2xl bg-white shadow-[0_-4px_20px_rgba(0,0,0,0.15)] transition-[height,transform] duration-200 dark:bg-stone-900 ${
-            sheetFull ? 'h-[92dvh]' : 'h-[45dvh]'
-          }`}
-          ref={sheetRef}
-          style={sheetDragY > 0 ? { transform: `translateY(${sheetDragY}px)`, transition: 'none' } : undefined}
-        >
-          <div style={{ touchAction: 'none' }}>
-            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-stone-300 dark:bg-stone-700" />
-          </div>
-          <div className="h-[calc(100%-1rem)] touch-pan-y overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-semibold">{entry.winery.name}</h2>
-                <p className="text-[13px] text-stone-500 dark:text-stone-400">
-                  {[entry.winery.region, entry.winery.country].filter(Boolean).join(' · ')}
-                </p>
-              </div>
-              {entry.avg != null && <span className={`shrink-0 rounded-full px-2.5 py-1 text-sm font-bold ${scoreBadgeClasses(entry.avg)}`}>
-                {entry.avg.toFixed(1)}
-              </span>}
-              <button aria-label="Закрыть карточку" onClick={() => setSheetId(null)} className="p-1"><X className="size-5" /></button>
-            </div>
-
-            {!trusted(entry.winery) && <PlaceEditor key={entry.winery.id} winery={entry.winery}
-              onExpand={() => setSheetFull(true)} onLater={() => setSheetId(null)}
-              onSaved={p => {
-                setSheetFull(false);
-                setCountryFilter([]);
-                mapRef.current?.easeTo({ center: [p.lng, p.lat], zoom: 14, padding: { bottom: 260 } });
-              }} />}
-            <button onClick={() => navigate('/winery/' + entry.winery.id)}
-              className="mt-2 w-full rounded-lg bg-wine-600 px-3 py-3 text-sm font-medium text-white dark:bg-wine-400 dark:text-stone-950">
-              Паспорт проекта
-            </button>
-
-            <h3 className="mt-4 mb-1.5 text-sm font-medium text-stone-500 dark:text-stone-400">
-              Твои вина отсюда · {entry.wines.length}
-            </h3>
-            <div className="space-y-1.5">
-              {entry.wines.map((w) => (
-                <WineRow key={w.id} wine={w} subtitle={STATUS_LABEL(w)} />
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+        </div>}
     </div>
-  );
+
+    {error && <p className="pointer-events-none absolute top-28 left-2 z-10 max-w-[90%] truncate rounded-lg bg-red-700 px-3 py-1 text-xs text-white">{error}</p>}
+    {opened && <section ref={sheet} aria-label="Карточка винодельни"
+      className={'absolute inset-x-0 bottom-0 z-20 mx-auto flex max-w-[480px] flex-col rounded-t-[22px] bg-white shadow-[0_-8px_32px_rgba(0,0,0,0.2)] dark:bg-stone-900 ' +
+        (expanded ? 'max-h-[90dvh]' : 'max-h-[60dvh]')}
+      style={drag > 0 ? { transform:'translateY(' + drag + 'px)' } : undefined}>
+      <div className="shrink-0 touch-none pt-2 pb-3"><div className="mx-auto h-1 w-10 rounded-full bg-stone-300 dark:bg-stone-700" /></div>
+      <div className="min-h-0 touch-pan-y overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))]" key={entry?.winery.id || wine.id}>
+        {entry ? <WineryCard entry={entry} expand={setExpanded} close={close} /> :
+          <UnlinkedWine wine={wine} close={close} producers={[...new Set(entries.map(e => e.winery.name))]} />}
+      </div>
+    </section>}
+  </main>;
 }

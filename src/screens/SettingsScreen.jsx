@@ -139,7 +139,8 @@ export default function SettingsScreen() {
       sub: { text: release, cls: subCls },
       onTap: () => setSheet('about'),
     },
-    { icon: MapPinned, label: 'Диагностика карты', onTap: () => navigate('/map-check') },
+    ...(new URLSearchParams(window.location.search).get('debug') === '1'
+      ? [{ icon: MapPinned, label: 'Диагностика карты', onTap: () => navigate('/map-check') }] : []),
   ];
 
   return (

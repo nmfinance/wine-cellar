@@ -15,19 +15,12 @@ const FIORD_STYLE = 'https://tiles.openfreemap.org/styles/fiord';
 // нашего тёмного с fiord (крутилка в Диагностике карты)
 export const darkStyle = () =>
   (import.meta.env.DEV && window.__mapStyleOverride) ||
-  (localStorage.getItem('darkStyleVariant') === 'fiord'
+  (new URLSearchParams(window.location.search).get('debug') === '1' && localStorage.getItem('darkStyleVariant') === 'fiord'
     ? FIORD_STYLE
     : `${import.meta.env.BASE_URL}map-styles/dark.json`);
 
 export const effectiveStyleUrl = () =>
   document.documentElement.classList.contains('dark') ? darkStyle() : LIGHT_STYLE;
-
-// деградация (офлайн/битый стиль/таймаут): точки живут на сером фоне
-export const FALLBACK_STYLE = {
-  version: 8,
-  sources: {},
-  layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#d6d3d1' } }],
-};
 
 export const STYLE_TIMEOUT_MS = 10_000;
 
