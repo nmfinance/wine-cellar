@@ -103,7 +103,7 @@ try {
     const back = await moveTo('cellar','unwish')
     const cold = await analyzeWineList([blob])
     await db.tastings.bulkAdd(Array.from({length:11},(_,i)=>({id:'t'+i,wineId:'cellar',totalScore:8,date:new Date().toISOString()})))
-    const hot = await analyzeWineList([blob])
+    const repeated = await analyzeWineList([blob])
     await analyzeWineList([blob])
     // Controlled late S6 and Vivino responses after editing.
     const real = window.fetch
@@ -121,10 +121,10 @@ try {
       {name:'Test Rosso',year:2021,winery:'Test House',wineId:'trial',savedAs:'wishlist'},
       {name:'No producer',year:2023}
     ]}})
-    return {empty, restored:[back.status,back.quantity], personal:[cold.data.profileMeta.personal,hot.data.profileMeta.personal],
+    return {empty, restored:[back.status,back.quantity], personal:[cold.data.profileMeta.personal,repeated.data.profileMeta.personal,repeated.data.profileMeta.wines],
       rating:after.vivino.rating,story:after.aiDeep, rounded:totalOf({appearance:1.05,nose:2.1,taste:2.1,finish:1.05,overall:0.75})}
   })
-  assert.deepEqual(results,{empty:true,restored:['cellar',3],personal:[false,true],rating:4,story:null,rounded:7.1})
+  assert.deepEqual(results,{empty:true,restored:['cellar',3],personal:[false,false,1],rating:4,story:null,rounded:7.1})
   assert.equal(analyses,2)
   console.log('Atomic wine save, inventory, personal advice cache, delayed replies and rounding OK')
 
@@ -160,12 +160,26 @@ try {
     const t = await window.__db.tastings.where('wineId').equals('trial').first()
     return [t.totalScore,t.scores.appearance,t.scores.finish]
   }),[7,1.05,1.05])
+  const repeat = page.getByRole('region',{name:'Повторная покупка'})
+  const answer = label => repeat.getByRole('button',{name:label,exact:true})
+  await repeat.waitFor()
+  await answer('Да').click()
+  await repeat.locator('[aria-pressed=true]').waitFor()
+  await button('Закрыть вопрос').click()
   const tastingId = await page.evaluate(async()=>{
     const t = await window.__db.tastings.where('wineId').equals('trial').first()
     await window.__db.tastings.update(t.id,{aerationPending:true})
     return t.id
   })
   await open('/tasting/'+tastingId)
+  await page.waitForSelector('button[aria-pressed=true]')
+  assert.equal(await answer('Да').getAttribute('aria-pressed'),'true')
+  await answer('Не уверен').click()
+  await repeat.getByRole('button',{name:'Не уверен',pressed:true}).waitFor()
+  await answer('Не уверен').click()
+  await repeat.locator('[aria-pressed=true]').waitFor({state:'hidden'})
+  await answer('Нет').click()
+  await repeat.getByRole('button',{name:'Нет',pressed:true}).waitFor()
   await button('Дописать сейчас').click()
   await button('Скорректировать итоговую оценку').click()
   await page.locator('input[type=range]').last().press('ArrowRight')
@@ -175,6 +189,10 @@ try {
     const t=await window.__db.tastings.get(id)
     return [t.scores.overall,t.scores.appearance,t.totalScore]
   },tastingId),[0.75,1.05,7.1])
+  assert.deepEqual(await page.evaluate(async id=>{
+    const t=await window.__db.tastings.get(id)
+    return [t.wouldRepeat,t.changedFields]
+  },tastingId),['no',['score.overall']])
   await open('/wine/trial/edit')
   await button('Сохранить').waitFor()
   await page.locator('input[type=file]').first().setInputFiles(file)

@@ -5,7 +5,7 @@ import { ArrowLeft, Plus, Sparkles, Star } from 'lucide-react';
 import { db } from '../db.js';
 import { addWine } from '../data/wines.js';
 import { normalizeName } from '../data/normalize.js';
-import { getPersonalThreshold } from '../ai/profile.js';
+import { adviceProfile } from '../ai/profile.js';
 import { lookupVivinoCached } from '../api/vivino.js';
 import { getCbrRates } from '../api/currency.js';
 import { analyzeWineList } from '../api/ai.js';
@@ -72,11 +72,8 @@ export default function WineListResultScreen() {
 
   const scan = useLiveQuery(() => db.restaurantScans.get(id).then((s) => s ?? null), [id]);
 
-  // P19: статус персонализации для подписи в совете сомелье
-  const sommelier = useLiveQuery(async () => ({
-    threshold: await getPersonalThreshold(),
-    tastings: await db.tastings.count(),
-  }));
+  const sommelier = useLiveQuery(adviceProfile);
+  const snapshot = scan?.result?.profileMeta;
 
   const positions = scan?.result?.positions ?? [];
   // рекомендованные — первыми, сохраняя исходный индекс для стейтов
@@ -257,9 +254,9 @@ export default function WineListResultScreen() {
           </p>
           {sommelier && (
             <p className="mt-1.5 text-[11px] text-stone-400 dark:text-stone-500">
-              {(scan.result.profileMeta?.personal ?? sommelier.tastings >= sommelier.threshold)
-                ? `на основе твоих ${scan.result.profileMeta?.tastings ?? sommelier.tastings} дегустаций`
-                : `общие рекомендации · до персональных ${Math.max(1, sommelier.threshold - sommelier.tastings)} дегустаций`}
+              {snapshot?.version !== sommelier.meta.version
+                ? 'Сохранённый совет. Текущий профиль в нём не учтён.'
+                : snapshot.personal ? `Оценено разных вин на момент совета — ${snapshot.wines}` : 'Общие рекомендации'}
             </p>
           )}
         </div>

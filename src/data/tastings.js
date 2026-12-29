@@ -1,7 +1,7 @@
 import { db } from '../db.js';
 import { queueWine } from './wineries.js';
 import { askScoreOpinion } from '../api/ai.js';
-import { pluralize } from '../utils/plural.js';
+import { tastedWines, grapeExperience, repeatAnswers } from '../ai/profileCore.js';
 
 const now = () => new Date().toISOString();
 
@@ -55,27 +55,22 @@ export function listByWine(wineId) {
   return db.tastings.where('wineId').equals(wineId).sortBy('date');
 }
 
-// {{GRAPE_EXPERIENCE}} для S3: прошлые дегустации вин с тем же первым сортом
-// (включая прошлые дегустации этого же вина)
-export async function buildGrapeExperience(wine) {
-  const grape = wine.grapes?.[0]?.name;
-  if (!grape) return 'пробует этот сорт впервые';
-  const sameGrapeWines = await db.wines
-    .filter((w) => w.grapes?.[0]?.name === grape)
-    .toArray();
-  const wineIds = new Set(sameGrapeWines.map((w) => w.id));
-  const tastings = await db.tastings.filter((t) => wineIds.has(t.wineId)).toArray();
-  if (!tastings.length) return 'пробует этот сорт впервые';
-  const avg = tastings.reduce((a, t) => a + (t.totalScore ?? 0), 0) / tastings.length;
-  const counts = {};
-  for (const t of tastings) for (const a of t.aromas ?? []) counts[a] = (counts[a] ?? 0) + 1;
-  const top = Object.entries(counts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 3)
-    .map(([a]) => a);
-  return `пробовал ${tastings.length} ${pluralize(tastings.length, 'раз', 'раза', 'раз')}, средняя оценка ${avg.toFixed(1)}${
-    top.length ? `, чаще всего отмечал ароматы: ${top.join(', ')}` : ''
-  }`;
+export function buildGrapeExperience(wine) {
+  return db.transaction('r', db.wines, db.tastings, async () => {
+    const rows = tastedWines(await db.tastings.toArray(), await db.wines.toArray());
+    return grapeExperience(wine, rows);
+  });
+}
+
+// Отдельное поле дегустации не меняет баллы, списание или ответ сомелье.
+export async function saveRepeatAnswer(tasting, answer) {
+  if (answer !== null && !Object.hasOwn(repeatAnswers,answer)) throw new Error('invalid answer');
+  await db.transaction('rw', db.tastings, async () => {
+    const current = await db.tastings.get(tasting.id);
+    if (!current || current.wineId !== tasting.wineId ||
+        (current.wouldRepeat ?? null) !== (tasting.wouldRepeat ?? null)) throw new Error('tasting changed');
+    await db.tastings.update(tasting.id, { wouldRepeat:answer, updatedAt:now() });
+  });
 }
 
 // S4 вдогонку после сохранения: мгновенное сохранение не ждёт AI,

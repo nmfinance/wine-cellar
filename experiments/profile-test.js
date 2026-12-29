@@ -1,20 +1,10 @@
-// P19 · Юнит-тест движка профиля вкуса (чистое ядро, без БД).
-// Запуск: node experiments/profile-test.js
-// 15 синтетических дегустаций с заданными паттернами → проверяем, что профиль
-// их отражает и формат соответствует prompts.md (S5, режим Б).
+// P24.1. Чистое ядро и формат рекомендаций. Только вымышленные записи.
+import assert from 'node:assert/strict';
+import {
+  computeTasteProfileData, formatTasteProfile, composition, tastedWines, grapeExperience,
+  comparablePrices, formatMean,
+} from '../src/ai/profileCore.js';
 
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { computeTasteProfileData, formatTasteProfile } from '../src/ai/profileCore.js';
-
-const here = dirname(fileURLToPath(import.meta.url));
-
-// --- синтетика: 15 дегустаций -------------------------------------------------
-// Паттерны: любит неббиоло (6 × 8+), нейтрален к санджовезе (4 × 6–7),
-// стабильно не любит темпранильо (3 × ~4), единичный провал полусладкого
-// муската (1 × 3 → «единожды»), одиночный шардоне 6.0 (НЕ должен попасть —
-// одна оценка не паттерн).
 let wineSeq = 0;
 const mkWine = (grape, { color = 'red', region = null, price = null, sweetness = 'dry' } = {}) => ({
   id: `w${++wineSeq}`,
@@ -22,7 +12,7 @@ const mkWine = (grape, { color = 'red', region = null, price = null, sweetness =
   color,
   sweetness,
   region,
-  price,
+  price, currency:'RUB',
   grapes: [{ name: grape, percent: 100 }],
 });
 
@@ -70,80 +60,81 @@ const tastings = [
   mkTasting('w11', 4.0, { notesNow: 'плоско и скучно' }),
   mkTasting('w12', 4.5),
   mkTasting('w13', 3.8),
-  // мускат полусладкий — единичный провал, длинная заметка (обрежется до 6 слов)
+  // мускат полусладкий — единичный провал, длинная заметка остаётся на устройстве
   mkTasting('w14', 3.0, { notesNow: 'приторно до зубной боли, совсем не моё это всё' }),
   // шардоне — одиночная нейтральная оценка (не паттерн)
   mkTasting('w15', 6.0),
 ];
 
-// --- прогон -------------------------------------------------------------------
-const data = computeTasteProfileData(tastings, wines);
+const compute = computeTasteProfileData;
+const data = compute(tastings, wines);
 const text = formatTasteProfile(data);
+const find = (d,kind,label) => d.comparisons.find(c => c.kind === kind && c.label === label);
+assert.equal(data.winesCount,15);
+assert.equal(data.tastingsCount,15);
+assert.equal(data.ratedCount,15);
+assert.equal(find(data,'solo','Неббиоло').n,6);
+assert.ok(find(data,'solo','Неббиоло').supported);
+assert.ok(find(data,'solo','Темпранильо').delta < 0);
+assert.equal(find(data,'region','Пьемонт').n,6);
+assert.equal(find(data,'solo','Мускат'),undefined);
+assert.deepEqual(data.topAromas[0],['вишня',4]);
+assert.ok(data.budget);
+assert.match(text,/Неббиоло/);
+assert.doesNotMatch(text,/мускат|приторно|скучно|единожды|test 1|w14/i);
 
-const checks = [];
-const check = (name, cond) => checks.push({ name, pass: !!cond });
+const bottles = Array.from({length:7},(_,i) => ({
+  ...mkWine('Test'), name:'Private name', sparkling:true,
+  grapes:[{name:i<4 ? (i===1 ? 'Пино Неро':'Pinot Noir') : 'Мерло'}, {name:'Cabernet Sauvignon'}],
+}));
+bottles[0].grapes.reverse();
+const reviews = bottles.map((w,i) => mkTasting(w.id,i < 4 ? 8.5 : 6.5,{
+  date:'2026-01-02', notesNow:'Private note', aiQuestions:[{answer:'Private answer'}],
+  place:'Private place', aiOpinion:{score:1}, aromas:['Вишня','вишня'],taste:{body:70},
+}));
+const sample = compute(reviews,bottles);
+const pinot = find(sample,'blend','Пино Нуар');
+assert.equal(pinot.n,4);
+assert.equal(pinot.otherCount,3);
+assert.equal(pinot.delta,2);
+assert.ok(pinot.supported);
+assert.equal(pinot.reference.length,3);
+assert.equal(find(sample,'solo','Пино Нуар'),undefined);
+assert.equal(sample.blends,7);
+assert.deepEqual(sample.aromas,[['вишня',7]]);
+assert.equal(sample.comparisons.some(x => x.kind === 'sense'),false);
+assert.doesNotMatch(formatTasteProfile(sample),/Private/);
+assert.equal(formatMean(8.325),'8,33');
+assert.equal(composition({grapes:[{name:'Пино Неро / Chardonnay'}]}).blend,true);
+assert.equal(composition({grapes:[{name:'Test',percent:60}]}).blend,true);
+assert.equal(composition({grapes:[{name:'A',percent:100},{name:'B',percent:0}]}).blend,false);
 
-check('15 дегустаций учтены', data.tastingsCount === 15 && data.winesCount === 15);
-check(
-  'Любит: неббиоло 8+ (6 дегустаций)',
-  data.loves.length === 1 && data.loves[0].grape === 'неббиоло' && data.loves[0].avg >= 8 && data.loves[0].n === 6
-);
-check('Регион любимых: Пьемонт', data.loveRegions.includes('Пьемонт'));
-check(
-  'Ароматы фаворитов: вишня первой',
-  data.topAromas[0] === 'вишня' && data.topAromas.includes('дёготь')
-);
-check(
-  'Нейтрально: санджовезе 6–7',
-  data.neutral.length === 1 && data.neutral[0].grape === 'санджовезе'
-);
-check(
-  'Не зашло: темпранильо (3 дегустации, без «единожды»)',
-  data.dislikes.some((g) => g.grape === 'темпранильо' && !g.once && g.note === 'плоско и скучно')
-);
-const muscat = data.dislikes.find((g) => g.grape === 'мускат');
-check('Не зашло: мускат — единичный провал с «единожды»', muscat?.once === true);
-check(
-  'Цитата муската обрезана до 6 слов',
-  muscat?.note === 'приторно до зубной боли, совсем не'
-);
-check(
-  'Одиночный шардоне (6.0) не попал никуда',
-  !JSON.stringify([data.loves, data.neutral, data.dislikes]).includes('шардоне')
-);
-check('Бюджет посчитан', /^\d+–\d+ ₽$/.test(data.budget ?? ''));
-check('Формат: заголовок', text.startsWith('Профиль вкуса пользователя (15 вин, 15 дегустаций,'));
-check('Формат: секция «Любит (8+)»', text.includes('- Любит (8+): неббиоло (ср. 8.5)'));
-check('Формат: «единожды» в тексте', text.includes('мускат (3.0, единожды, "приторно до зубной боли, совсем не")'));
-check('Формат: финальная инструкция', text.endsWith('Рекомендации match — на основе «Любит», избегай паттернов «Не любит».'));
+const different = [mkWine('Пино Нуар'),{...mkWine('Пино Нуар',{sweetness:'sweet'}),sparkling:true}];
+const extended = compute([...reviews,...different.map(w=>mkTasting(w.id,2))],[...bottles,...different]);
+assert.equal(extended.styles.length,3);
+assert.equal(find(extended,'blend','Пино Нуар').avg,8.5);
+assert.doesNotMatch(grapeExperience(different[0],tastedWines(reviews,bottles)),/8\.5/);
+assert.match(grapeExperience(bottles[0],tastedWines(reviews,bottles)),/Купажи/);
 
-// --- отчёт --------------------------------------------------------------------
-const failed = checks.filter((c) => !c.pass);
-const lines = [
-  '# P19 · Отчёт: юнит-тест движка профиля вкуса',
-  '',
-  `Дата: ${new Date().toISOString().slice(0, 10)} · Прогон: node experiments/profile-test.js`,
-  '',
-  '15 синтетических дегустаций: неббиоло 6×8+ (Пьемонт), санджовезе 4×6–7 (Тоскана),',
-  'темпранильо 3×~4, мускат полусладкий 1×3 (единичный провал), шардоне 1×6 (одиночный).',
-  '',
-  '## Проверки',
-  '',
-  ...checks.map((c) => `- [${c.pass ? 'x' : ' '}] ${c.name}`),
-  '',
-  `**Итог: ${checks.length - failed.length}/${checks.length}**`,
-  '',
-  '## Сгенерированный профиль (подстановка {{ПРОФИЛЬ_ВКУСА}})',
-  '',
-  '```',
-  text,
-  '```',
-  '',
-];
+const repeat = compute([
+  {...reviews[0],wouldRepeat:'yes'}, {...reviews[0],date:'2026-01-01',totalScore:5.5,wouldRepeat:'no'},
+  {...reviews[0],date:'2026-01-03',totalScore:7,changedFields:[]},
+  {...reviews[1],wouldRepeat:'unsure'}, {...reviews[2],wineId:'missing'},
+],bottles);
+assert.equal(repeat.ratedCount,2);
+assert.equal(repeat.tastingsCount,4);
+assert.equal(repeat.avgAll,7.75);
+assert.deepEqual(repeat.repeat,{yes:1,no:0,unsure:1});
+assert.equal(repeat.aromas[0][1],2);
+assert.equal(compute([{...reviews[0],changedFields:[]}],bottles).avgAll,null);
+assert.equal(compute([{...reviews[0],totalScore:null}],bottles).avgAll,null);
+assert.equal(compute([],[]).avgAll,null);
 
-mkdirSync(join(here, 'results'), { recursive: true });
-writeFileSync(join(here, 'results', 'profile-test-report.md'), lines.join('\n'));
-
-console.log(lines.slice(0, lines.indexOf('## Сгенерированный профиль (подстановка {{ПРОФИЛЬ_ВКУСА}})')).join('\n'));
-console.log('\n' + text);
-process.exit(failed.length ? 1 : 0);
+const changed = reviews.map((t,i)=>({...t,changedFields:['score.overall','body'],taste:{body:i<4?85:30}}));
+assert.equal(find(compute(changed,bottles),'sense','Полное тело').n,4);
+const mixedPrices = [{...wines[0],currency:'EUR'},{...wines[1],source:'winelist'},wines[2],wines[3]];
+assert.deepEqual(comparablePrices(mixedPrices,[{wineId:wines[2].id,place:'restaurant'}]),[4000]);
+assert.equal(compute(tastings,mixedPrices).budget,null);
+assert.equal(compute(reviews.slice(2),bottles).comparisons.some(g=>g.supported),false);
+assert.deepEqual(compute([...reviews].reverse(),bottles).repeat,sample.repeat);
+console.log('P24.1 OK — разные вина, купажи, группы сравнения, повторы, реакции, цены и конфиденциальность');

@@ -10,7 +10,7 @@ import {
   buildPromptS6,
   buildPromptS7,
 } from '../ai/prompts.js';
-import { buildTasteProfile } from '../ai/profile.js';
+import { adviceProfile } from '../ai/profile.js';
 
 const blobToBase64 = (blob) =>
   new Promise((resolve, reject) => {
@@ -100,10 +100,9 @@ const hashBlobs = async (blobs) => {
 // S5: винная карта — все страницы одним запросом.
 // Рекомендации на тех же фото зависят от профиля, включая переход через порог.
 export async function analyzeWineList(images, signal = null) {
-  const [profile, tastingsCount] = await db.transaction('r', db.wines, db.tastings, db.meta,
-    () => Promise.all([buildTasteProfile(), db.tastings.count()]));
-  const prompt = buildPromptS5(profile);
-  const hash = await hashBlobs([...images, new Blob([JSON.stringify([prompt, tastingsCount])])]);
+  const { text, meta } = await adviceProfile();
+  const prompt = buildPromptS5(text);
+  const hash = await hashBlobs([...images, new Blob([JSON.stringify([prompt, meta.version])])]);
   const cacheId = `s5:${hash}`;
   const now = new Date().toISOString();
   const hit = await db.aiCache.get(cacheId);
@@ -135,7 +134,7 @@ export async function analyzeWineList(images, signal = null) {
     const json = await res.json();
     if (json.ok) {
       // чем был профиль на момент анализа — для подписи в совете сомелье
-      json.data.profileMeta = { personal: !!profile, tastings: tastingsCount };
+      json.data.profileMeta = meta;
       await db.aiCache.put({
         id: cacheId,
         kind: 's5',

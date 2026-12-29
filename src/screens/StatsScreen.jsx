@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { comparablePrices, computeTasteProfileData, formatMean } from '../ai/profileCore.js';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, Wine } from 'lucide-react';
@@ -35,6 +38,7 @@ function Block({ title, children }) {
 export default function StatsScreen() {
   const navigate = useNavigate();
   usePageTitle('Статистика');
+  const [profileOpen, setProfileOpen] = useState(false);
   // DEV-хук проверки ErrorBoundary: window.__crashTest = true → краш экрана
   if (import.meta.env.DEV && window.__crashTest) throw new Error('Тестовый краш (P21)');
 
@@ -45,10 +49,8 @@ export default function StatsScreen() {
     const bottles = wines
       .filter((w) => w.status === 'cellar')
       .reduce((a, w) => a + (w.quantity ?? 0), 0);
-    const triedWines = new Set(tastings.map((t) => t.wineId)).size;
-    const avgScore = tastings.length
-      ? tastings.reduce((a, t) => a + (t.totalScore ?? 0), 0) / tastings.length
-      : null;
+    const profile = computeTasteProfileData(tastings, wines);
+    const { winesCount:triedWines, avgAll:avgScore } = profile;
 
     // топ стран — по всем винам, включая Историю
     const countryCounts = {};
@@ -58,29 +60,17 @@ export default function StatsScreen() {
       .slice(0, 5);
     const countryMax = countries[0]?.[1] ?? 1;
 
-    // топ сортов — по числу дегустаций сорта (первый сорт вина)
-    const byId = new Map(wines.map((w) => [w.id, w]));
-    const grapeCounts = {};
-    const aromaCounts = {};
-    for (const t of tastings) {
-      const grape = byId.get(t.wineId)?.grapes?.[0]?.name;
-      if (grape) grapeCounts[grape] = (grapeCounts[grape] ?? 0) + 1;
-      for (const a of t.aromas ?? []) aromaCounts[a] = (aromaCounts[a] ?? 0) + 1;
-    }
-    const grapes = Object.entries(grapeCounts).sort((a, b) => b[1] - a[1]).slice(0, 6);
-    const aromas = Object.entries(aromaCounts).sort((a, b) => b[1] - a[1]).slice(0, 8);
-
-    // средняя цена бутылки — по винам с указанной ценой (≥3, иначе не показываем)
-    const priced = wines.filter((w) => w.price > 0);
-    const avgPrice =
-      priced.length >= 3
-        ? Math.round(priced.reduce((a, w) => a + w.price, 0) / priced.length)
-        : null;
+    // Здесь считаем присутствие сорта в разных винах, включая купажи.
+    const grapes = profile.grapes.slice(0,6);
+    const aromas = profile.aromas.slice(0,8);
+    const priced = comparablePrices(wines, tastings);
+    const avgPrice = priced.length >= 5
+      ? Math.round(priced.reduce((a,n) => a+n,0) / priced.length) : null;
 
     return {
       bottles,
       triedWines,
-      tastingsCount: tastings.length,
+      tastingsCount: profile.tastingsCount,
       avgScore,
       countries,
       countryMax,
@@ -104,14 +94,20 @@ export default function StatsScreen() {
       </button>
       <h1 className="text-xl font-semibold">Статистика</h1>
 
+      <button onClick={() => setProfileOpen(true)}
+        className="mt-4 flex min-h-12 w-full items-center justify-between rounded-xl bg-white px-4 text-sm font-semibold text-wine-600 dark:bg-stone-900 dark:text-wine-400">
+        Мой вкус <span aria-hidden>→</span>
+      </button>
+      {profileOpen && <TasteProfileSheet open onClose={() => setProfileOpen(false)} />}
+
       {/* Метрики 2×2 */}
       <div className="mt-4 grid grid-cols-2 gap-2.5">
         <Metric value={stats.bottles} label="В погребе" sub="бут." />
         <Metric value={stats.triedWines} label="Попробовано вин" />
         <Metric value={stats.tastingsCount} label="Дегустаций" />
         <Metric
-          value={stats.avgScore != null ? stats.avgScore.toFixed(1) : '—'}
-          label="Средняя оценка"
+          value={formatMean(stats.avgScore)}
+          label="Средняя по винам"
           valueCls={
             stats.avgScore != null
               ? `inline-block rounded-lg px-2 ${scoreBadgeClasses(stats.avgScore)}`
@@ -130,7 +126,7 @@ export default function StatsScreen() {
       )}
 
       {stats.countries.length > 0 && (
-        <Block title="Топ стран">
+        <Block title="Страны по всем винам, включая сканы">
           <div className="space-y-2 rounded-xl bg-white p-3.5 dark:bg-stone-900">
             {stats.countries.map(([country, n]) => (
               <div key={country} className="flex items-center gap-2.5">
@@ -151,7 +147,7 @@ export default function StatsScreen() {
       )}
 
       {stats.grapes.length > 0 && (
-        <Block title="Топ сортов">
+        <Block title="Сорта по числу вин, включая купажи">
           <div className="flex flex-wrap gap-1.5">
             {stats.grapes.map(([grape, n]) => (
               <span key={grape} className={chipCls}>
@@ -163,7 +159,7 @@ export default function StatsScreen() {
       )}
 
       {stats.aromas.length > 0 && (
-        <Block title="Топ ароматов">
+        <Block title="Ароматы по числу вин">
           <div className="flex flex-wrap gap-1.5">
             {stats.aromas.map(([aroma, n]) => (
               <span key={aroma} className={chipCls}>
@@ -175,13 +171,13 @@ export default function StatsScreen() {
       )}
 
       {stats.avgPrice != null && (
-        <Block title="Средняя цена бутылки">
+        <Block title="Средняя цена вне ресторана">
           <div className="rounded-xl bg-white p-3.5 dark:bg-stone-900">
             <p className="text-lg font-semibold tabular-nums">
               {stats.avgPrice.toLocaleString('ru-RU')} ₽
             </p>
             <p className="mt-0.5 text-[12px] text-stone-400 dark:text-stone-500">
-              по {stats.pricedCount} винам с указанной ценой
+              Вин с ценой в рублях · {stats.pricedCount}
             </p>
           </div>
         </Block>

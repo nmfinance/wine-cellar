@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import RepeatQuestion from '../components/RepeatQuestion.jsx';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, Trash2 } from 'lucide-react';
@@ -15,7 +16,11 @@ function AerationFill({ tasting, onDone }) {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [scores, setScores] = useState({ ...tasting.scores });
   const total = totalOf(scores);
-  const set = (key, v) => setScores((s) => ({ ...s, [key]: v }));
+  const changed = useRef(new Set(tasting.changedFields || []));
+  const set = (key, v) => {
+    changed.current.add('score.' + key);
+    setScores(s => ({ ...s, [key]: v }));
+  };
 
   const finish = async () => {
     await db.tastings.update(tasting.id, {
@@ -25,6 +30,7 @@ function AerationFill({ tasting, onDone }) {
         ? {
             scores,
             totalScore: total,
+            ...(Array.isArray(tasting.changedFields) && { changedFields:[...changed.current] }),
           }
         : {}),
       updatedAt: new Date().toISOString(),
@@ -203,6 +209,8 @@ export default function TastingScreen() {
           {tasting.decantMinutes > 0 && <> · 💨 {tasting.decantMinutes} мин</>}
         </p>
       </div>
+
+      <RepeatQuestion tasting={tasting} />
 
       {/* Дозаполнение после аэрации */}
       {tasting.aerationPending && !fillOpen && (

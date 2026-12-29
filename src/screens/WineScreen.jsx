@@ -1,3 +1,4 @@
+import RepeatQuestion from '../components/RepeatQuestion.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -346,6 +347,7 @@ export default function WineScreen() {
   const navigate = useNavigate();
   const location = useLocation();
   const fromMap = useRef(location.state?.fromMap).current;
+  const [savedTasting, setSavedTasting] = useState(location.state?.savedTasting);
   const [toast, setToast] = useState(null);
   // баннер свежего скана: 'history' | 'cellar' | 'wishlist' | null; гаснет при уходе
   const [scanBanner, setScanBanner] = useState(null);
@@ -545,6 +547,9 @@ export default function WineScreen() {
           </button>
         </div>
       </header>
+
+      {savedTasting && <RepeatQuestion tasting={tastings?.find(t => t.id === savedTasting)}
+        onDismiss={() => setSavedTasting(null)} />}
 
       {/* Баннер свежего скана */}
       {scanBanner && (

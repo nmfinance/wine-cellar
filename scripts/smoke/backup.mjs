@@ -99,11 +99,27 @@ try {
   await page.getByPlaceholder('Barolo Bussia').fill('Before')
   await button('В погреб').click()
   await page.waitForURL(/#\/wine\//)
+  const review = {id:'test-review',wineId:page.url().split('/').pop(),totalScore:8,
+    changedFields:['score.taste'],wouldRepeat:'yes'}
+  await page.evaluate(async data => {
+    const db = await new Promise(resolve => {
+      const req = indexedDB.open('pogreb')
+      req.onsuccess = () => resolve(req.result)
+    })
+    await new Promise((resolve,reject) => {
+      const tx = db.transaction('tastings','readwrite')
+      tx.oncomplete = resolve
+      tx.onabort = () => reject(tx.error)
+      tx.objectStore('tastings').add(data)
+    })
+    db.close()
+  },review)
   await page.goto(base+'#/settings/backup')
   await button('Сделать бэкап сейчас').click()
   await page.getByText('Бэкап готов',{exact:true}).waitFor()
   const original = JSON.parse([...files.entries()].find(([key])=>key.endsWith('/db.json'))[1])
   assert.equal(original._backup.counts.wines,1)
+  assert.deepEqual(original.tastings,[review])
   const read = () => page.evaluate(async () => {
     const db = await new Promise(resolve => {
       const req = indexedDB.open('pogreb')
@@ -122,6 +138,7 @@ try {
   const before = await read()
   const legacy = structuredClone(original)
   delete legacy._backup
+  legacy.tastings = []
   legacy.wines[0].name = 'After'
   legacy.photos = [{id:'image1',wineId:legacy.wines[0].id,kind:'label',order:0}]
   const restore = async dump => {
@@ -179,9 +196,10 @@ try {
     await reload
     const result = await read()
     assert.deepEqual(result.wines,dump.wines)
+    assert.deepEqual(result.tastings,dump.tastings)
     assert.equal(result.photos.length,dump.photos.length)
     if (dump === legacy) assert.deepEqual(result.photos[0].blob,[...picture])
-    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip OK')
+    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip with P24.1 reaction OK')
   }
   // Repeat the phone case with 95 photos, three errors and one temporary outage.
   await page.evaluate(async bytes => {

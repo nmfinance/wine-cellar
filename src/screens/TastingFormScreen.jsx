@@ -161,6 +161,9 @@ export default function TastingFormScreen() {
   const [sessionCustom, setSessionCustom] = useState([]); // добавленные сейчас
   const [aromaIntensity, setAromaIntensity] = useState(70);
   const [scoreNose, setScoreNose] = useState(2.1);
+  // Отличаем осознанное движение конкретного ползунка от начального значения.
+  const [changedFields, setChangedFields] = useState([]);
+  const markChanged = field => setChangedFields(fields => fields.includes(field) ? fields : [...fields,field]);
   const [taste, setTaste] = useState({ sweetness: 70, acidity: 70, tannins: 70, body: 70, balance: 70 });
   const [tasteFlavors, setTasteFlavors] = useState([]);
   const [scoreTaste, setScoreTaste] = useState(2.1);
@@ -273,6 +276,7 @@ export default function TastingFormScreen() {
           : [],
         aiOpinion: null,
         scores,
+        changedFields,
       }, glassPhoto?.blob);
       // «свои» ароматы — в словарь типа
       const custom = [...aromas, ...tasteFlavors].filter(
@@ -293,7 +297,7 @@ export default function TastingFormScreen() {
       }
       navigate(`/wine/${wine.id}`, {
         replace: true,
-        state: { toast: `Дегустация сохранена · ${tasting.totalScore.toFixed(1)}` },
+        state: { savedTasting: tasting.id, toast: `Дегустация сохранена · ${tasting.totalScore.toFixed(1)}` },
       });
     } catch {
       setToast('Не удалось сохранить дегустацию. Проверь свободное место и повтори.');
@@ -318,7 +322,7 @@ export default function TastingFormScreen() {
       }
       if (updated.status === 'history') toastText = 'Вино в Истории со всеми дегустациями';
     }
-    navigate(`/wine/${wine.id}`, { replace: true, state: { toast: toastText } });
+    navigate(`/wine/${wine.id}`, { replace: true, state: { savedTasting: tasting.id, toast: toastText } });
   };
 
   const scoreRows = [
@@ -450,7 +454,7 @@ export default function TastingFormScreen() {
           <Slider
             label="Интенсивность"
             value={colorIntensity}
-            onChange={(v) => { setColorIntensity(v); touch(1); }}
+            onChange={(v) => { markChanged('colorIntensity'); setColorIntensity(v); touch(1); }}
             leftLabel="бледный"
             rightLabel="насыщенный"
           />
@@ -466,7 +470,7 @@ export default function TastingFormScreen() {
               kind="score"
               label="Балл за вид"
               value={scoreAppearance}
-              onChange={(v) => { setScoreAppearance(v); touch(1); }}
+              onChange={(v) => { markChanged('score.appearance'); setScoreAppearance(v); touch(1); }}
               min={0}
               max={1.5}
               step={0.05}
@@ -490,7 +494,7 @@ export default function TastingFormScreen() {
           <Slider
             label="Интенсивность аромата"
             value={aromaIntensity}
-            onChange={(v) => { setAromaIntensity(v); touch(2); }}
+            onChange={(v) => { markChanged('aromaIntensity'); setAromaIntensity(v); touch(2); }}
             leftLabel="едва слышен"
             rightLabel="мощный"
           />
@@ -499,7 +503,7 @@ export default function TastingFormScreen() {
               kind="score"
               label="Балл за нос"
               value={scoreNose}
-              onChange={(v) => { setScoreNose(v); touch(2); }}
+              onChange={(v) => { markChanged('score.nose'); setScoreNose(v); touch(2); }}
               min={0}
               max={3}
               step={0.05}
@@ -541,11 +545,11 @@ export default function TastingFormScreen() {
 
         {/* 3 · Вкус и текстура */}
         <Section title="3 · Вкус и текстура">
-          <Slider label="Сладость" value={taste.sweetness} onChange={(v) => { setTaste((t) => ({ ...t, sweetness: v })); touch(3); }} leftLabel="сухое" rightLabel="сладкое" />
-          <Slider label="Кислотность" value={taste.acidity} onChange={(v) => { setTaste((t) => ({ ...t, acidity: v })); touch(3); }} leftLabel="вялая" rightLabel="резкая" />
-          <Slider label="Танины" value={taste.tannins} onChange={(v) => { setTaste((t) => ({ ...t, tannins: v })); touch(3); }} leftLabel="мягкие" rightLabel="жёсткие" />
-          <Slider label="Тело" value={taste.body} onChange={(v) => { setTaste((t) => ({ ...t, body: v })); touch(3); }} leftLabel="лёгкое" rightLabel="полное" />
-          <Slider label="Баланс" value={taste.balance} onChange={(v) => { setTaste((t) => ({ ...t, balance: v })); touch(3); }} leftLabel="разваливается" rightLabel="гармония" />
+          <Slider label="Сладость" value={taste.sweetness} onChange={(v) => { markChanged('sweetness'); setTaste((t) => ({ ...t, sweetness: v })); touch(3); }} leftLabel="сухое" rightLabel="сладкое" />
+          <Slider label="Кислотность" value={taste.acidity} onChange={(v) => { markChanged('acidity'); setTaste((t) => ({ ...t, acidity: v })); touch(3); }} leftLabel="вялая" rightLabel="резкая" />
+          <Slider label="Танины" value={taste.tannins} onChange={(v) => { markChanged('tannins'); setTaste((t) => ({ ...t, tannins: v })); touch(3); }} leftLabel="мягкие" rightLabel="жёсткие" />
+          <Slider label="Тело" value={taste.body} onChange={(v) => { markChanged('body'); setTaste((t) => ({ ...t, body: v })); touch(3); }} leftLabel="лёгкое" rightLabel="полное" />
+          <Slider label="Баланс" value={taste.balance} onChange={(v) => { markChanged('balance'); setTaste((t) => ({ ...t, balance: v })); touch(3); }} leftLabel="разваливается" rightLabel="гармония" />
 
           <div className="mt-2 flex items-center justify-between">
             <p className="text-[13px] text-stone-600 dark:text-stone-300">Вкусовые ноты</p>
@@ -575,7 +579,7 @@ export default function TastingFormScreen() {
               kind="score"
               label="Балл за вкус"
               value={scoreTaste}
-              onChange={(v) => { setScoreTaste(v); touch(3); }}
+              onChange={(v) => { markChanged('score.taste'); setScoreTaste(v); touch(3); }}
               min={0}
               max={3}
               step={0.05}
@@ -584,7 +588,7 @@ export default function TastingFormScreen() {
             <Slider
               label="Послевкусие"
               value={finishLength}
-              onChange={(v) => { setFinishLength(v); touch(3); }}
+              onChange={(v) => { markChanged('finishLength'); setFinishLength(v); touch(3); }}
               leftLabel="короткое"
               rightLabel="минуты"
             />
@@ -592,7 +596,7 @@ export default function TastingFormScreen() {
               kind="score"
               label="Балл за послевкусие"
               value={scoreFinish}
-              onChange={(v) => { setScoreFinish(v); touch(3); }}
+              onChange={(v) => { markChanged('score.finish'); setScoreFinish(v); touch(3); }}
               min={0}
               max={1.5}
               step={0.05}
@@ -636,7 +640,7 @@ export default function TastingFormScreen() {
             kind="score"
             label="Общее впечатление"
             value={scoreOverall}
-            onChange={(v) => { setScoreOverall(v); touch(5); }}
+            onChange={(v) => { markChanged('score.overall'); setScoreOverall(v); touch(5); }}
             min={0}
             max={1}
             step={0.05}
@@ -656,6 +660,11 @@ export default function TastingFormScreen() {
               </span>
             </div>
           </div>
+          {!changedFields.some(field => field.startsWith('score.')) && (
+            <p className="mt-2 text-[13px] text-stone-600 dark:text-stone-400">
+              Пока стоит начальная оценка. Чтобы учесть балл в профиле вкуса, измени хотя бы одну оценку.
+            </p>
+          )}
           {prep.decant > 0 && (
             <label className="mt-2.5 flex items-center gap-2 text-[13px] text-stone-600 dark:text-stone-300">
               <input
