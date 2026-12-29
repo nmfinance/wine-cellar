@@ -37,7 +37,7 @@ export async function applyGeoPatch(bytes, patch = current) {
       else if (w.lat === after.lat && w.lng === after.lng) result.relabeled++;
       else result.moved++;
       await db.wineries.update(id, {
-        ...after, geoSource: undefined, needsGeocode: false, updatedAt: result.at,
+        ...after, geoSource: undefined, geoSuggestion: undefined, geoInputs: undefined, needsGeocode: false, updatedAt: result.at,
         geoAudit: { version, label, previous: snapshot(w), applied: after },
       });
     }
@@ -64,7 +64,7 @@ export async function undoGeoPatch(key = auditKey) {
       // Не затрагивать справку и другие правки после применения.
       const original = Object.fromEntries(fields.map(k => [k, audit.previous[k]]));
       await db.wineries.update(w.id, {
-        ...original, updatedAt: new Date().toISOString(),
+        ...original, geoSuggestion: undefined, geoInputs: undefined, updatedAt: new Date().toISOString(),
       });
       restored++;
     }

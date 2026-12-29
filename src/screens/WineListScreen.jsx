@@ -85,29 +85,37 @@ export default function WineListScreen() {
     // сохранить скан: фото + результат
     const now = new Date().toISOString();
     const scanId = crypto.randomUUID();
-    const photoIds = [];
-    for (const [i, p] of photos.entries()) {
-      const pid = crypto.randomUUID();
-      photoIds.push(pid);
-      await db.photos.add({
-        id: pid,
-        wineId: null,
-        tastingId: null,
-        scanId,
-        blob: p.blob,
-        kind: 'winelist',
-        order: i,
-        createdAt: now,
+    try {
+      await db.transaction('rw', db.photos, db.restaurantScans, async () => {
+        const photoIds = [];
+        for (const [i, p] of photos.entries()) {
+          const pid = crypto.randomUUID();
+          photoIds.push(pid);
+          await db.photos.add({
+            id: pid,
+            wineId: null,
+            tastingId: null,
+            scanId,
+            blob: p.blob,
+            kind: 'winelist',
+            order: i,
+            createdAt: now,
+          });
+        }
+        await db.restaurantScans.add({
+          id: scanId,
+          restaurantName: restaurant.trim() || null,
+          date: now,
+          photoIds,
+          result: res.data,
+          createdAt: now,
+        });
       });
+    } catch {
+      setMode('shoot');
+      setBanner('Не удалось сохранить карту и фото. Проверь свободное место и повтори.');
+      return;
     }
-    await db.restaurantScans.add({
-      id: scanId,
-      restaurantName: restaurant.trim() || null,
-      date: now,
-      photoIds,
-      result: res.data,
-      createdAt: now,
-    });
     photos.forEach((p) => URL.revokeObjectURL(p.url));
     navigate(`/winelist/${scanId}`, { replace: true });
   };

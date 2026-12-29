@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Camera, Copy, X } from 'lucide-react';
 import { db } from '../db.js';
-import { addTasting, buildGrapeExperience, fireScoreOpinion } from '../data/tastings.js';
+import { addTasting, totalOf, scoreText, buildGrapeExperience, fireScoreOpinion } from '../data/tastings.js';
 import { askTastingQuestions } from '../api/ai.js';
 import { drinkBottle } from '../data/wines.js';
 import { AROMA_SETS, addCustomAromas, getCustomAromas } from '../data/aromas.js';
@@ -57,8 +57,6 @@ const CLARITY = [
   ['semi', 'Полупрозрачное'],
   ['hazy', 'Мутное'],
 ];
-
-const round1 = (n) => Math.round(n * 10) / 10;
 
 function Chip({ active, children, onClick }) {
   return (
@@ -212,7 +210,11 @@ export default function TastingFormScreen() {
 
   const touch = (n) => setTouched((t) => (t[n] ? t : { ...t, [n]: true }));
 
-  const total = round1(scoreAppearance + scoreNose + scoreTaste + scoreFinish + scoreOverall);
+  const scores = {
+    appearance: scoreAppearance, nose: scoreNose, taste: scoreTaste,
+    finish: scoreFinish, overall: scoreOverall,
+  };
+  const total = totalOf(scores);
   const anyFilled =
     Object.keys(touched).length > 0 || aromas.length > 0 || notesNow.trim() || hue != null;
 
@@ -246,7 +248,7 @@ export default function TastingFormScreen() {
   };
 
   const save = async () => {
-    if (saving) return;
+    if (saving || writeOff) return;
     setSaving(true);
     try {
       const dateIso =
@@ -270,57 +272,50 @@ export default function TastingFormScreen() {
           ? aiQ.map((q) => ({ question: q.question, answer: q.answer.trim() || null }))
           : [],
         aiOpinion: null,
-        scores: {
-          appearance: round1(scoreAppearance),
-          nose: round1(scoreNose),
-          taste: round1(scoreTaste),
-          finish: round1(scoreFinish),
-          overall: round1(scoreOverall * 10) / 10,
-        },
-      });
-      // фото бокала
-      if (glassPhoto) {
-        await db.photos.add({
-          id: crypto.randomUUID(),
-          wineId: wine.id,
-          tastingId: tasting.id,
-          blob: glassPhoto.blob,
-          kind: 'glass',
-          order: 99,
-          createdAt: new Date().toISOString(),
-        });
-      }
+        scores,
+      }, glassPhoto?.blob);
       // «свои» ароматы — в словарь типа
       const custom = [...aromas, ...tasteFlavors].filter(
         (a) => !baseAromas.includes(a) && !customPool.includes(a)
       );
-      await addCustomAromas(color, custom);
+      addCustomAromas(color, custom).catch(() => console.warn('[taste] словарь не обновлён'));
 
       // S4 вдогонку — сохранение и выход не ждут AI
-      fireScoreOpinion(wine, tasting);
+      Promise.resolve().then(() => fireScoreOpinion(wine, tasting))
+        .catch(() => console.warn('[taste] мнение не получено'));
 
       // Списание бутылки: только для cellar-вина с бутылками
       // и не в ресторане (там очевидно не из погреба)
-      const fresh = await db.wines.get(wine.id);
       const placeVal = prep.place === 'custom' ? prep.customPlace.trim() : prep.place;
-      if (fresh.status === 'cellar' && fresh.quantity >= 1 && placeVal !== 'restaurant') {
-        setWriteOff({ tasting, quantity: fresh.quantity });
+      if (wine.status === 'cellar' && wine.quantity >= 1 && placeVal !== 'restaurant') {
+        setWriteOff({ tasting, quantity: wine.quantity });
         return;
       }
       navigate(`/wine/${wine.id}`, {
         replace: true,
         state: { toast: `Дегустация сохранена · ${tasting.totalScore.toFixed(1)}` },
       });
+    } catch {
+      setToast('Не удалось сохранить дегустацию. Проверь свободное место и повтори.');
     } finally {
       setSaving(false);
     }
   };
 
   const finishWriteOff = async (doDrink) => {
+    if (saving) return;
     const { tasting } = writeOff;
     let toastText = `Дегустация сохранена · ${tasting.totalScore.toFixed(1)}`;
     if (doDrink) {
-      const updated = await drinkBottle(wine.id);
+      setSaving(true);
+      let updated;
+      try {
+        updated = await drinkBottle(wine.id, tasting.id);
+      } catch {
+        setSaving(false);
+        setToast('Дегустация сохранена. Не удалось списать бутылку.');
+        return;
+      }
       if (updated.status === 'history') toastText = 'Вино в Истории со всеми дегустациями';
     }
     navigate(`/wine/${wine.id}`, { replace: true, state: { toast: toastText } });
@@ -475,7 +470,7 @@ export default function TastingFormScreen() {
               min={0}
               max={1.5}
               step={0.05}
-              valueText={`${round1(scoreAppearance).toFixed(1)}/1.5`}
+              valueText={`${scoreText(scoreAppearance)}/1.5`}
             />
           </div>
         </Section>
@@ -508,7 +503,7 @@ export default function TastingFormScreen() {
               min={0}
               max={3}
               step={0.05}
-              valueText={`${round1(scoreNose).toFixed(1)}/3.0`}
+              valueText={`${scoreText(scoreNose)}/3.0`}
             />
           </div>
         </Section>
@@ -584,7 +579,7 @@ export default function TastingFormScreen() {
               min={0}
               max={3}
               step={0.05}
-              valueText={`${round1(scoreTaste).toFixed(1)}/3.0`}
+              valueText={`${scoreText(scoreTaste)}/3.0`}
             />
             <Slider
               label="Послевкусие"
@@ -601,7 +596,7 @@ export default function TastingFormScreen() {
               min={0}
               max={1.5}
               step={0.05}
-              valueText={`${round1(scoreFinish).toFixed(1)}/1.5`}
+              valueText={`${scoreText(scoreFinish)}/1.5`}
             />
           </div>
         </Section>
@@ -645,13 +640,13 @@ export default function TastingFormScreen() {
             min={0}
             max={1}
             step={0.05}
-            valueText={`${round1(scoreOverall).toFixed(1)}/1.0`}
+            valueText={`${scoreText(scoreOverall)}/1.0`}
           />
           <div className="mt-2 rounded-lg bg-stone-50 p-3 dark:bg-stone-800">
             {scoreRows.map(([label, value, max]) => (
               <div key={label} className="flex justify-between py-0.5 text-[13px]">
                 <span className="text-stone-500 dark:text-stone-400">{label}</span>
-                <span className="tabular-nums">{round1(value).toFixed(1)}/{max.toFixed(1)}</span>
+                <span className="tabular-nums">{scoreText(value)}/{max.toFixed(1)}</span>
               </div>
             ))}
             <div className="mt-1.5 flex items-center justify-between border-t border-stone-200 pt-2 dark:border-stone-700">
@@ -694,12 +689,14 @@ export default function TastingFormScreen() {
             </p>
             <div className="mt-3.5 flex gap-2">
               <button
+                disabled={saving}
                 onClick={() => finishWriteOff(true)}
                 className="flex-1 rounded-lg bg-wine-600 py-2.5 text-sm font-medium text-white dark:bg-wine-400 dark:text-stone-950"
               >
                 Списать −1
               </button>
               <button
+                disabled={saving}
                 onClick={() => finishWriteOff(false)}
                 className="flex-1 rounded-lg border border-stone-300 py-2.5 text-sm font-medium text-stone-700 dark:border-stone-600 dark:text-stone-300"
               >

@@ -89,7 +89,7 @@ export const retryable = err => err.name === 'TimeoutError' || err.name === 'Abo
   err instanceof TypeError || [408, 423, 429, 500, 502, 503, 504].includes(err.status);
 
 // После таймаута сервер мог уже принять файл. Не подтверждать его по одному имени.
-export async function matchesPhoto(token, path, blob) {
+export async function matchesRemoteBlob(token, path, blob) {
   const res = await call(token, `/resources?path=${encodeURIComponent(path)}&fields=size,sha256`);
   return matchesBlob(await res.json(), blob);
 }
@@ -116,32 +116,25 @@ export async function downloadFile(token, path, timeout = 120_000, viaMetadata =
   return file;
 }
 
-// Доступ к списку файлов не требует обращения к серверу скачивания.
-export async function photoListing(token) {
-  const files = new Map();
-  for (let offset = 0; ; ) {
-    const res = await call(token, `/resources?path=app%3A%2Fphotos&limit=100&sort=name&offset=${offset}`);
+// Список метаданных доступен даже при блокировке сервера скачивания.
+export async function listDir(token, path) {
+  const items = [];
+  for (;;) {
+    const res = await call(token,
+      `/resources?path=${encodeURIComponent(path)}&limit=100&sort=name&offset=${items.length}`);
     const page = (await res.json())._embedded;
-    if (!Array.isArray(page?.items) || !Number.isInteger(page.total) || page.offset !== offset) {
-      throw new Error('invalid-photo-list');
+    if (!Array.isArray(page?.items) || !Number.isInteger(page.total) || page.offset !== items.length) {
+      throw new Error('invalid-directory');
     }
-    for (const item of page.items) {
-      if (item.type === 'file') files.set(item.name, item);
-    }
-    offset += page.items.length;
-    if (offset >= page.total) return files;
-    if (!page.items.length) throw new Error('incomplete-photo-list');
+    items.push(...page.items);
+    if (items.length === page.total) return items;
+    if (items.length > page.total || !page.items.length) throw new Error('incomplete-directory');
   }
 }
 
-export async function listDir(token, path) {
-  const res = await call(
-    token,
-    `/resources?path=${encodeURIComponent(path)}&limit=100&sort=name`
-  );
-  if (res.status === 409) return [];
-  const json = await res.json();
-  return json._embedded?.items ?? [];
+export async function photoListing(token) {
+  const items = await listDir(token, 'app:/photos');
+  return new Map(items.filter(i => i.type === 'file').map(i => [i.name, i]));
 }
 
 export async function deleteResource(token, path) {

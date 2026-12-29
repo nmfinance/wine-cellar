@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { searchAddress } from '../api/geocode.js';
+import { searchAddress, forbidden } from '../api/geocode.js';
 import { confirmLocation } from '../data/wineries.js';
 import { hasPoint, trusted } from '../data/mapWines.js';
 
@@ -22,6 +22,16 @@ export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
     } catch { setMessage('Не удалось сохранить место. Открой карточку заново.'); }
     finally { setBusy(false); }
   };
+  const startEditing = () => {
+    const proposal = w.geoSuggestion;
+    if (proposal && hasPoint(proposal)) {
+      setValue(proposal.geoSource.query);
+      setChoices([{ ...proposal, display_name: proposal.geoSource.label }]);
+      setMessage('На контрэтикетке есть адрес. Нажми на него, если место верное.');
+    }
+    setEditing(true);
+    onExpand?.();
+  };
   const submit = async e => {
     e.preventDefault();
     if (!value.trim() || busy) return;
@@ -30,7 +40,7 @@ export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
     setMessage('');
     try {
       const rows = await searchAddress(value, w.country);
-      const next = rows.filter(r => r.display_name && !['country','region','state','administrative'].includes(r.type));
+      const next = rows.filter(r => r.display_name && !forbidden(r));
       setChoices(next);
       setMessage(next.length ? 'Подтверди место, нажав на адрес' : 'Адрес не найден. Добавь населённый пункт и улицу.');
     } catch { setMessage('Поиск недоступен. Проверь соединение и повтори.'); }
@@ -45,7 +55,7 @@ export default function PlaceEditor({ winery: w, onSaved, onLater, onExpand }) {
       </p>}
       <div className="flex flex-wrap items-center gap-2">
         <button className={good ? 'py-1 text-xs text-stone-500 underline dark:text-stone-400' : btn}
-          disabled={busy} onClick={() => { setEditing(true); onExpand?.(); }}>
+          disabled={busy} onClick={startEditing}>
           {good ? 'Изменить адрес' : 'Ввести адрес'}
         </button>
         {!good && hasPoint(w) && <button className={btn} disabled={busy} onClick={() => save(null)}>Оставить здесь</button>}

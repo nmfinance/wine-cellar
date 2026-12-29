@@ -26,7 +26,7 @@ import {
 import BottomSheet from '../components/BottomSheet.jsx';
 import Toast from '../components/Toast.jsx';
 import { usePageTitle } from '../utils/title.js';
-import { version } from '../../package.json';
+import { release } from '../version.js';
 
 const fmtShort = (iso) => {
   const d = new Date(iso);
@@ -136,7 +136,7 @@ export default function SettingsScreen() {
     {
       icon: Info,
       label: 'О приложении',
-      sub: { text: `v${version}`, cls: subCls },
+      sub: { text: release, cls: subCls },
       onTap: () => setSheet('about'),
     },
     { icon: MapPinned, label: 'Диагностика карты', onTap: () => navigate('/map-check') },
@@ -191,7 +191,7 @@ export default function SettingsScreen() {
         <div className="px-4 pt-1 pb-6 text-center">
           <p className="text-3xl">🍷</p>
           <p className="mt-1 text-base font-medium">Мой погреб</p>
-          <p className="mt-0.5 text-[13px] text-stone-500 dark:text-stone-400">версия {version}</p>
+          <p className="mt-0.5 text-[13px] text-stone-500 dark:text-stone-400">версия {release}</p>
           <p className="mt-3 text-[13px] text-stone-500 dark:text-stone-400">Сделано с Claude</p>
           <a
             href="https://github.com/nmfinance/wine-cellar"

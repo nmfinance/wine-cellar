@@ -1,6 +1,7 @@
 import { db } from '../db.js';
 import { matchesQuery, normalizeName } from './normalize.js';
 
+import { buildPromptS6 } from '../ai/prompts.js';
 import { queueWine } from './wineries.js';
 
 const now = () => new Date().toISOString();
@@ -122,19 +123,78 @@ export async function addWine(data) {
   return wine;
 }
 
-export async function updateWine(id, patch) {
+async function writePatch(id, patch) {
   const before = await db.wines.get(id);
-  const relink = before && ['wineryName','country'].some(k => k in patch && before[k] !== patch[k]);
-  await db.wines.update(id, { ...patch, ...(relink ? { wineryId: null, productionAddress: null, bottlingAddress: null } : {}), updatedAt: now() });
-  if (relink) await queueWine(await db.wines.get(id));
-  return db.wines.get(id);
+  if (!before) throw new Error('missing wine');
+  const relink = ['wineryName', 'country'].some(k => k in patch && before[k] !== patch[k]);
+  const changes = { ...patch, updatedAt: now() };
+  if (relink) Object.assign(changes, { wineryId: null, productionAddress: null, bottlingAddress: null });
+  if (buildPromptS6(before) !== buildPromptS6({ ...before, ...changes })) changes.aiDeep = null;
+  await db.wines.update(id, changes);
+  return { ...before, ...changes };
+}
+
+const queueAfterSave = wine => queueWine(wine).catch(() => console.warn('[geo] повтор при запуске'));
+
+export async function updateWine(id, patch) {
+  const wine = await db.transaction('rw', db.wines, () => writePatch(id, patch));
+  if (['wineryName', 'country', 'region', 'productionAddress'].some(k => k in patch)) {
+    await queueAfterSave(wine);
+  }
+  return wine;
+}
+
+// Не менять снимки дегустаций, даже если у них есть тот же wineId.
+export const isBottlePhoto = p => !p.tastingId && !p.scanId && ['label', 'back_label'].includes(p.kind);
+
+export async function saveWineWithPhotos(id, data, photos, removedIds = []) {
+  if (!id && data.status === 'cellar' && data.quantity === 0) throw new Error('empty stock');
+  const wine = await db.transaction('rw', db.wines, db.photos, async () => {
+    const saved = id ? await writePatch(id, data) : await addWine(data);
+    for (const pid of removedIds) {
+      const current = await db.photos.get(pid);
+      if (current?.wineId === saved.id && isBottlePhoto(current)) await db.photos.delete(pid);
+    }
+    for (const [order, p] of photos.entries()) {
+      const kind = order === 0 ? 'label' : 'back_label';
+      if (p.existing) {
+        const current = await db.photos.get(p.id);
+        if (current?.wineId !== saved.id || !isBottlePhoto(current)) throw new Error('photo changed');
+        await db.photos.update(p.id, { order, kind });
+      } else {
+        await db.photos.add({
+          id: crypto.randomUUID(), wineId: saved.id, tastingId: null,
+          blob: p.blob, kind, order, createdAt: now(),
+        });
+      }
+    }
+    return saved;
+  });
+  await queueAfterSave(wine);
+  return wine;
+}
+
+// Поздний ответ на первоначальный скан не заменяет ручную оценку или исправленное вино.
+export async function saveScanRating(wine, vivino) {
+  await db.transaction('rw', db.wines, async () => {
+    const current = await db.wines.get(wine.id);
+    if (!current || current.vivino || buildPromptS6(current) !== buildPromptS6(wine)) return;
+    await db.wines.update(wine.id, { vivino, updatedAt: now() });
+  });
 }
 
 // Выпили бутылку: quantity-1; на нуле вино уезжает в Историю
-export function drinkBottle(id) {
-  return db.transaction('rw', db.wines, async () => {
+export function drinkBottle(id, tastingId) {
+  return db.transaction('rw', db.wines, db.tastings, async () => {
     const wine = await db.wines.get(id);
     if (!wine) throw new Error(`Вино ${id} не найдено`);
+    if (tastingId) {
+      const tasting = await db.tastings.get(tastingId);
+      if (tasting?.wineId !== id) throw new Error('missing tasting');
+      if (tasting.bottleDebited) return wine;
+      if (wine.status !== 'cellar' || !wine.quantity) throw new Error('stock changed');
+      await db.tastings.update(tastingId, { bottleDebited: true, updatedAt: now() });
+    }
     const quantity = Math.max(0, (wine.quantity ?? 0) - 1);
     const patch = { quantity, updatedAt: now() };
     if (quantity === 0 && wine.status === 'cellar') {
@@ -156,17 +216,36 @@ export function deleteWineCascade(id) {
   });
 }
 
-// Перемещение между вкладками (в т.ч. возврат из Истории)
-export async function moveTo(id, status) {
-  const patch = { status, updatedAt: now() };
-  if (status === 'history') {
-    patch.historyReason = 'drunk';
-    patch.historyAt = now();
-  } else {
-    patch.historyReason = null;
-    patch.historyAt = null;
-  }
-  await db.wines.update(id, patch);
-  if (status !== 'wishlist') await queueWine(await db.wines.get(id));
-  return db.wines.get(id);
+// Покупка задаёт остаток сразу. Сердечко возвращает предыдущий статус.
+export async function moveTo(id, target) {
+  const saved = await db.transaction('rw', db.wines, async () => {
+    const wine = await db.wines.get(id);
+    if (!wine) throw new Error('missing wine');
+    const patch = { updatedAt: now(), historyAt: null, historyReason: null, wishlistReturn: null };
+    if (target === 'wishlist') {
+      if (wine.status === 'wishlist') return wine;
+      patch.status = 'wishlist';
+      patch.wishlistReturn = { status: wine.status, reason: wine.historyReason, at: wine.historyAt };
+    } else if (target === 'unwish') {
+      if (wine.status !== 'wishlist') return wine;
+      const previous = wine.wishlistReturn;
+      if (wine.quantity > 0 && previous?.status !== 'history') {
+        patch.status = 'cellar';
+      } else {
+        patch.status = 'history';
+        patch.historyAt = previous?.at || patch.updatedAt;
+        patch.historyReason = previous?.reason ||
+          (wine.source === 'scan' ? 'scanned' : wine.source === 'winelist' ? 'winelist' : 'saved');
+      }
+    } else if (target === 'cellar') {
+      patch.status = 'cellar';
+      patch.quantity = wine.quantity > 0 ? wine.quantity : 1;
+    } else if (target === 'history') {
+      Object.assign(patch, { status: 'history', historyReason: 'drunk', historyAt: patch.updatedAt });
+    } else throw new Error('invalid status');
+    await db.wines.update(id, patch);
+    return { ...wine, ...patch };
+  });
+  if (saved.status !== 'wishlist') await queueAfterSave(saved);
+  return saved;
 }

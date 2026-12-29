@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Camera, Wine, X } from 'lucide-react';
-import { db } from '../db.js';
 import { compressImage } from '../utils/image.js';
 import { usePageTitle } from '../utils/title.js';
 import { scanLabel } from '../api/ai.js';
 import { buildVivinoQuery, lookupVivinoCached } from '../api/vivino.js';
 import { matchScore } from '../api/score.js';
-import { addWine, updateWine } from '../data/wines.js';
-import { ensureWineryInfo } from '../data/wineries.js';
+import { saveWineWithPhotos, saveScanRating } from '../data/wines.js';
 import { ensureDeepInfo } from '../data/deep.js';
 import { WineForm } from './WineFormScreen.jsx';
 
@@ -112,7 +110,7 @@ export default function ScanScreen() {
   const saveScannedWine = async (d) => {
     const initial = s1ToInitialData(d);
     const ts = new Date().toISOString();
-    const wine = await addWine({
+    const wine = await saveWineWithPhotos(null, {
       ...initial,
       status: 'history',
       source: 'scan',
@@ -120,20 +118,7 @@ export default function ScanScreen() {
       historyAt: ts,
       quantity: 0,
       confidence: d.confidence ?? null,
-    });
-    // фото: первое label, второе back_label
-    await db.photos.bulkAdd(
-      photos.map((p, i) => ({
-        id: crypto.randomUUID(),
-        wineId: wine.id,
-        tastingId: null,
-        blob: p.blob,
-        kind: i === 0 ? 'label' : 'back_label',
-        order: i,
-        createdAt: ts,
-      }))
-    );
-    await ensureWineryInfo(wine); // справка S2 грузится внутри асинхронно
+    }, photos);
     ensureDeepInfo(wine); // S6 «глубже о вине» — асинхронно, один раз
     // Vivino — асинхронно, карточка подхватит через useLiveQuery
     if (d.winery || d.name) {
@@ -143,8 +128,8 @@ export default function ScanScreen() {
           if (!res.ok) return;
           const score = matchScore(query, res.data.matchedName);
           if (score === 'low') return; // низкий матч не подставляем
-          return updateWine(wine.id, {
-            vivino: { ...res.data, matchScore: score, checkedAt: new Date().toISOString(), manual: false },
+          return saveScanRating(wine, {
+            ...res.data, matchScore: score, checkedAt: new Date().toISOString(), manual: false,
           });
         })
         .catch(() => {});
@@ -172,8 +157,13 @@ export default function ScanScreen() {
         setStep('review');
         return;
       }
-      const wine = await saveScannedWine(d);
-      navigate(`/wine/${wine.id}`, { replace: true, state: { scanned: true } });
+      try {
+        const wine = await saveScannedWine(d);
+        navigate(`/wine/${wine.id}`, { replace: true, state: { scanned: true } });
+      } catch {
+        setStep('photo');
+        setBanner({ text: 'Вино и фото не сохранены. Проверь свободное место и повтори.', action: 'retry' });
+      }
       return;
     }
 

@@ -49,7 +49,7 @@ export function searchAddress(query, country) {
 const fold = s => transliterate(normalizeName(s)).replace(/\b(winery|vinodelnya|bodegas|domaine|chateau|estate|usadba|ooo)\b/g, '').replace(/\s+/g, '');
 const fields = r => [r.name, r.namedetails?.name, r.namedetails?.['name:en'], r.namedetails?.['name:ru'], r.namedetails?.alt_name].filter(Boolean);
 const locality = r => ['village','town','hamlet','city','suburb'].includes(r.type);
-const forbidden = r => ['shop','tourism','office'].includes(r.category) ||
+export const forbidden = r => ['shop','tourism','office'].includes(r.category) ||
   ['restaurant','hotel','bar','vineyard','administrative','country','state','region','county'].includes(r.type);
 const site = r => r.type === 'winery' || r.extratags?.craft === 'winery' || r.extratags?.industrial === 'winery';
 const comparable = s => fold(s).length >= 3;
@@ -60,9 +60,9 @@ function sameRegion(w, r) {
   return String(w.region || '').split(/[,·/]/).some(s => normalizeRegion(s).length >= 3 && regions.includes(normalizeRegion(s)));
 }
 
-export function asPoint(r, query, verified = false) {
+export function asPoint(r, query, verified = false, precision = null) {
   return { lat: r.lat, lng: r.lng, geoStatus: verified ? 'ok' : 'approximate',
-    geoSource: { label: r.display_name || r.name || query, query, verified,
+    geoSource: { precision, label: r.display_name || r.name || query, query, verified,
       osmId: r.osm_id, osmType: r.osm_type, wikidata: r.extratags?.wikidata, at: new Date().toISOString() } };
 }
 
@@ -73,29 +73,73 @@ export function evaluate(w, rows, query, kind) {
   const named = usable.filter(r => !locality(r) && comparable(w.name) &&
     fields(r).some(n => fold(n) === fold(w.name)));
   const exact = named.filter(r => site(r) && country && sameRegion(w,r));
-  if (exact.length === 1) return asPoint(exact[0], query, true);
-  if (named.length === 1 && (!w.region || sameRegion(w,named[0]) || kind === 'address')) return asPoint(named[0], query);
+  // Ответ на адресный запрос может быть ближайшим домом или центром населённого пункта.
+  // Совпадение названия само по себе не подтверждает номер дома с этикетки.
+  if (kind === 'address') {
+    const input = ' ' + normalizeName(query) + ' ';
+    const houses = usable.filter(r => {
+      const { house_number: house, road } = r.address || {};
+      return house && road && input.includes(' ' + normalizeName(house) + ' ') &&
+        input.includes(' ' + normalizeName(road) + ' ');
+    });
+    if (houses.length === 1) {
+      const row = houses[0];
+      return asPoint(row, query, exact.length === 1 && exact[0] === row, 'address');
+    }
+    if (houses.length > 1) return null;
+  } else if (exact.length === 1) {
+    return asPoint(exact[0], query, true, 'site');
+  }
+  if (named.length === 1 && (!w.region || sameRegion(w,named[0]) || kind === 'address')) {
+    return asPoint(named[0], query, false, 'name');
+  }
   if (kind === 'name' || named.length > 1) return null;
   const addresses = usable.filter(r => r.address?.house_number && r.address?.road);
-  if (addresses.length === 1 && (kind === 'address' || sameRegion(w,addresses[0]))) return asPoint(addresses[0], query);
-  if (usable.length === 1 && locality(usable[0]) && sameRegion(w, usable[0])) return asPoint(usable[0], query);
+  if (addresses.length === 1 && kind !== 'address' && sameRegion(w,addresses[0])) {
+    return asPoint(addresses[0], query, false, 'hint');
+  }
+  if (usable.length === 1 && locality(usable[0]) && sameRegion(w, usable[0])) {
+    return asPoint(usable[0], query, false, 'locality');
+  }
   return null;
+}
+
+export function pointRank(point) {
+  if (point?.geoStatus === 'ok' && point.geoSource?.verified) return 5;
+  return ({ address: 4, name: 3, hint: 2, locality: 1 })[point?.geoSource?.precision] ?? 0;
 }
 
 export async function geocodeWinery(w, wines, getHints) {
   const region = [w.region,w.country].filter(Boolean).join(', ');
+  const addresses = [...new Set(wines.map(x => x.productionAddress?.trim()).filter(Boolean))];
   const tried = new Set();
   let best = null;
   async function attempt(query, kind) {
     if (!query || tried.has(query) || normalizeName(query) === normalizeName(region)) return;
     tried.add(query);
-    const result = evaluate(w, await searchAddress(query, w.country), query, kind);
-    if (result && (!best || result.geoStatus === 'ok')) best = result;
+    const rows = await searchAddress(query, w.country);
+    const result = evaluate(w, rows, query, kind);
+    if (!result) return;
+    if (addresses.length && kind !== 'address' && result.geoStatus === 'ok') {
+      // Поиск по имени иногда даёт карточку хозяйства там, где поиск по адресу дал только дом.
+      const match = addresses.length === 1 && evaluate(w, rows, addresses[0], 'address');
+      if (match?.geoStatus === 'ok') {
+        best = match;
+        return;
+      }
+      result.geoStatus = 'approximate';
+      result.geoSource.verified = false;
+      result.geoSource.precision = 'name';
+    }
+    if (pointRank(result) > pointRank(best)) best = result;
+  }
+  if (addresses.length === 1) {
+    await attempt(addresses[0], 'address');
+    if (best?.geoStatus === 'ok') return best;
   }
   await attempt([w.name, region].filter(Boolean).join(', '), 'name');
+  if (best?.geoSource.precision === 'address') return best;
   if (best?.geoStatus !== 'ok') await attempt([w.name, w.country].filter(Boolean).join(', '), 'name');
-  const addresses = [...new Set(wines.map(x => x.productionAddress).filter(Boolean))];
-  if (best?.geoStatus !== 'ok' && addresses.length === 1) await attempt(addresses[0], 'address');
   if (best?.geoStatus !== 'ok' && w.locationHint && w.known) await attempt(w.locationHint, 'hint');
   if (best?.geoStatus !== 'ok') {
     const response = await getHints(w, wines.map(x => x.name));

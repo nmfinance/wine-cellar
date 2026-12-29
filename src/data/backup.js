@@ -4,33 +4,30 @@ import * as yd from '../api/yadisk.js';
 // Бэкап в папку приложения Яндекс.Диска:
 //   app:/backups/{timestamp}/db.json — вся база БЕЗ blob'ов
 //   app:/photos/{photoId}.jpg        — блобы, общая папка, append-only
-//   app:/photos-index.json           — список залитых photoId (дедуп)
+//   app:/photos-index.json           — индекс для старых версий приложения
 const TABLES = ['wines', 'photos', 'tastings', 'wineries', 'racks', 'restaurantScans', 'aiCache', 'meta'];
 const KEEP_BACKUPS = 5;
 
 export class RestoreError extends Error {}
 
-async function uploadPhoto(token, photo, overwrite = true) {
+async function uploadPhoto(token, photo) {
   const path = `app:/photos/${photo.id}.jpg`;
   if (!(photo.blob instanceof Blob) || !photo.blob.size) {
-    // Потерянный индекс ещё не означает, что снимка нет на Диске.
-    try {
-      const file = await yd.downloadFile(token, path);
-      if ((await file.blob()).size) return;
-    } catch (err) {
-      if (err.status !== 404) throw err;
-    }
     throw new Error('missing-local');
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      await yd.uploadFile(token, path, photo.blob, overwrite);
+      await yd.uploadFile(token, path, photo.blob, false);
       return;
     } catch (err) {
+      if (err.status === 409) {
+        if (await yd.matchesRemoteBlob(token, path, photo.blob)) return;
+        throw new Error('unverified-photo');
+      }
       if (!yd.retryable(err) || !navigator.onLine) throw err;
       if (err.status === 423 || !err.status) {
         try {
-          if (await yd.matchesPhoto(token, path, photo.blob)) return;
+          if (await yd.matchesRemoteBlob(token, path, photo.blob)) return;
         } catch (check) {
           if (check.status === 401) throw check;
         }
@@ -39,6 +36,18 @@ async function uploadPhoto(token, photo, overwrite = true) {
       await new Promise(resolve => setTimeout(resolve, attempt ? 4500 : 1500));
     }
   }
+}
+
+async function syncLegacyIndex(token, listing) {
+  // При недоступном или неизвестном формате индекса оставляем его как есть.
+  try {
+    const file = await yd.downloadFile(token, 'app:/photos-index.json', 15000);
+    if (!Array.isArray(await file.json())) return;
+  } catch (err) {
+    if (err.status !== 404 || err.transfer) throw err;
+  }
+  const ids = [...listing.keys()].filter(name => name.endsWith('.jpg')).map(name => name.slice(0, -4));
+  await yd.uploadFile(token, 'app:/photos-index.json', new Blob([JSON.stringify(ids)], { type: 'application/json' }));
 }
 
 const hasCollection = dump =>
@@ -122,51 +131,48 @@ async function performBackup(token, onProgress) {
     photos: dump.photos.length,
   };
 
-  const ts = now().slice(0, 19).replaceAll(':', '-');
+  const ts = now().slice(0, 23).replaceAll(':', '-');
   onProgress?.({ phase: 'db' });
-  await yd.mkdir(token, 'app:/backups').catch(() => {});
+  await yd.mkdir(token, 'app:/backups');
 
-  // 2. фото, которых ещё нет в индексе
-  await yd.mkdir(token, 'app:/photos').catch(() => {});
-  let indexed = [];
-  let listing;
-  try {
-    indexed = await (await yd.downloadFile(token, 'app:/photos-index.json', 15000)).json();
-  } catch (err) {
-    if (err.status !== 404 || err.transfer) {
-      if (err.status === 401 || !navigator.onLine) throw err;
-      onProgress?.({ phase: 'listing' });
-      listing = await yd.photoListing(token);
-    }
-  }
-  if (!Array.isArray(indexed)) throw new Error('Некорректный индекс фото');
-  const indexSet = new Set(indexed);
-  const toUpload = photos.filter(p => !indexSet.has(p.id));
+  // Источник истины — сами файлы. Старый индекс оставляем для прошлых версий.
+  await yd.mkdir(token, 'app:/photos');
+  onProgress?.({ phase: 'listing' });
+  let listing = await yd.photoListing(token);
   const failures = [];
+  let uploaded = false;
+  const failed = (p, err) => {
+    if (err.status === 401) throw err;
+    const reason = err.message === 'missing-local' ? 'файл недоступен на устройстве'
+      : err.message === 'unverified-photo' ? 'не удалось подтвердить совпадение фото на Диске'
+      : err.status === 423 ? 'файл временно занят на Диске (423)'
+      : err.status === 507 ? 'нет места на Диске'
+      : err.status ? `ошибка Диска ${err.status}`
+      : err.name === 'TimeoutError' ? 'истекло время ожидания' : 'ошибка передачи';
+    failures.push({ id: p.id, reason });
+  };
   let done = 0;
-  for (const p of toUpload) {
+  for (const p of photos) {
     try {
-      const remote = listing?.get(`${p.id}.jpg`);
-      if (remote) {
-        if (!(p.blob instanceof Blob) || !p.blob.size || !await yd.matchesBlob(remote, p.blob)) {
-          throw new Error('unverified-photo');
-        }
-      } else {
-        await uploadPhoto(token, p, !listing);
+      if (!listing.has(`${p.id}.jpg`)) {
+        await uploadPhoto(token, p);
+        uploaded = true;
       }
-      indexSet.add(p.id);
     } catch (err) {
-      if (err.status === 401) throw err;
-      const reason = err.message === 'missing-local' ? 'нет файла на устройстве и Диске'
-        : err.message === 'unverified-photo' ? 'не удалось подтвердить совпадение фото на Диске'
-        : err.status === 423 ? 'файл временно занят на Диске (423)'
-        : err.status === 507 ? 'нет места на Диске'
-        : err.status ? `ошибка Диска ${err.status}`
-        : err.name === 'TimeoutError' ? 'истекло время ожидания' : 'ошибка передачи';
-      failures.push({ id: p.id, reason });
+      failed(p, err);
     }
-    done++;
-    onProgress?.({ phase: 'photos', done, total: toUpload.length });
+    onProgress?.({ phase: 'photos', done: ++done, total: photos.length });
+  }
+  if (uploaded) listing = await yd.photoListing(token);
+  const missing = new Set(failures.map(f => f.id));
+  for (const p of photos) {
+    if (missing.has(p.id)) continue;
+    const remote = listing.get(`${p.id}.jpg`);
+    if (!(p.blob instanceof Blob) || !p.blob.size) {
+      failed(p, new Error('missing-local'));
+    } else if (!remote || !await yd.matchesBlob(remote, p.blob)) {
+      failed(p, new Error('unverified-photo'));
+    }
   }
   const failedPhotos = failures.length;
   if (failedPhotos) {
@@ -175,12 +181,13 @@ async function performBackup(token, onProgress) {
       JSON.stringify({ ...dump, _partial: { at: now(), failures } }),
     ], { type: 'application/json' }));
   }
-  if (!listing && toUpload.length > failedPhotos) {
-    await yd.uploadFile(
-      token,
-      'app:/photos-index.json',
-      new Blob([JSON.stringify([...indexSet])], { type: 'application/json' })
-    );
+  if (uploaded) {
+    try {
+      await syncLegacyIndex(token, listing);
+    } catch (err) {
+      if (err.status === 401) throw err;
+      console.warn('[backup] индекс фото не обновлён');
+    }
   }
   // Не показываем неполный снимок как готовую копию.
   if (failedPhotos) {
@@ -188,21 +195,14 @@ async function performBackup(token, onProgress) {
     await writeStatus(partial);
     return partial;
   }
-  await yd.mkdir(token, `app:/backups/${ts}`);
-  await yd.uploadFile(
-    token,
-    `app:/backups/${ts}/db.json`,
-    new Blob([JSON.stringify(dump)], { type: 'application/json' })
-  );
+  const folder = `app:/backups/${ts}`;
+  await yd.mkdir(token, folder);
+  const file = new Blob([JSON.stringify(dump)], { type: 'application/json' });
+  await yd.uploadFile(token, `${folder}/db.json`, file, false);
+  if (!await yd.matchesRemoteBlob(token, `${folder}/db.json`, file)) throw new Error('unverified-db');
 
-  // 3. ротация: старые папки сверх KEEP_BACKUPS
-  const dirs = (await yd.listDir(token, 'app:/backups'))
-    .filter((i) => i.type === 'dir')
-    .map((i) => i.name)
-    .sort();
-  for (const name of dirs.slice(0, Math.max(0, dirs.length - KEEP_BACKUPS))) {
-    await yd.deleteResource(token, `app:/backups/${name}`).catch(() => {});
-  }
+  // Ошибка очистки не делает проверенную копию неудачной.
+  await rotateBackups(token, ts, listing).catch(() => console.warn('[backup] очистка отложена'));
 
   const status = {
     at: now(),
@@ -214,12 +214,52 @@ async function performBackup(token, onProgress) {
   return status;
 }
 
+// И старые папки до минут, и новые с секундами и миллисекундами.
+const snapshotName = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}(?:-\d{2}(?:\.\d{3})?)?$/;
+
 export async function listBackups(token) {
   const items = await yd.listDir(token, 'app:/backups');
-  return items
-    .filter((i) => i.type === 'dir')
-    .map((i) => ({ name: i.name, modified: i.modified }))
-    .sort((a, b) => b.name.localeCompare(a.name));
+  const snapshots = [];
+  for (const item of items) {
+    if (item.type !== 'dir' || !snapshotName.test(item.name)) continue;
+    const entries = await yd.listDir(token, `app:/backups/${item.name}`);
+    const file = entries.find(f => f.type === 'file' && f.name === 'db.json' && f.size > 0);
+    if (file) snapshots.push({ name: item.name, modified: item.modified, onlyDb: entries.length === 1 });
+  }
+  return snapshots.sort((a, b) => b.name.localeCompare(a.name));
+}
+
+async function rotateBackups(token, latest, photos) {
+  const snapshots = await listBackups(token);
+  if (snapshots.length <= KEEP_BACKUPS || snapshots[0].name !== latest) return;
+  let kept = 1;
+  for (const entry of snapshots.slice(1)) {
+    const path = `app:/backups/${entry.name}`;
+    // Не считать повреждённый или посторонний снимок за полноценную копию.
+    const response = await yd.downloadFile(token, `${path}/db.json`);
+    let dump;
+    try {
+      dump = await response.json();
+      validateDump(dump);
+    } catch (err) {
+      if (err instanceof RestoreError || err instanceof SyntaxError) continue;
+      throw err;
+    }
+    if (!hasCollection(dump) || dump.photos.some(p => !photos.get(`${p.id}.jpg`)?.size)) continue;
+    kept++;
+    if (kept > KEEP_BACKUPS && entry.onlyDb) await yd.deleteResource(token, path);
+  }
+}
+
+// Защищаем правки в другой вкладке даже без изменения числа вин.
+// У нового фото новый id. Содержимое кэша не учитываем.
+async function collectionState() {
+  const wines = await db.wines.toArray();
+  const data = [wines];
+  for (const table of [db.tastings, db.wineries, db.racks, db.restaurantScans, db.photos]) {
+    data.push(await table.toArray());
+  }
+  return { count: wines.length, revision: JSON.stringify(data) };
 }
 
 export async function restoreBackup(token, name, onProgress = null, confirmReplace = null) {
@@ -254,13 +294,13 @@ export async function restoreBackup(token, name, onProgress = null, confirmRepla
     done++;
   }
   onProgress?.({ phase: 'db' });
-  const current = await db.wines.count();
+  const { count: current, revision } = await db.transaction('r', db.tables, collectionState);
   if (!dump.wines.length && current) throw new RestoreError('В копии нет вин.');
   if (confirmReplace && !confirmReplace(current, dump.wines.length, dump.tastings.length, done)) {
     return { cancelled: true };
   }
   await db.transaction('rw', db.tables, async () => {
-    if ((await db.wines.count()) !== current) {
+    if ((await collectionState()).revision !== revision) {
       throw new RestoreError('Коллекция изменилась. Повтори попытку.');
     }
     for (const t of TABLES) {

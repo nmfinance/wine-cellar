@@ -69,7 +69,7 @@ async function askText(kind, prompt, timeoutMs = 30_000) {
 // S2 v3: паспорт винодельни — длинный JSON, генерация небыстрая (P22)
 export const askWineryInfo = (winery) => askText('s2', buildPromptS2(winery), 90_000);
 
-// S6: «глубже о вине» (кэш навсегда в wine.aiDeep)
+// S6: «глубже о вине» (кэш до изменения данных вина)
 export const askDeepWine = (wine) => askText('s6', buildPromptS6(wine));
 
 // S7: гео-кандидаты для геокодера (P22.3, «Уточнить геоданные»)
@@ -96,26 +96,25 @@ const hashBlobs = async (blobs) => {
 };
 
 // S5: винная карта — все страницы одним запросом.
-// Кэш по хэшу набора фото (24 ч): повторный анализ тех же страниц бесплатен.
+// Рекомендации на тех же фото зависят от профиля, включая переход через порог.
 export async function analyzeWineList(images, signal = null) {
-  const hash = await hashBlobs(images);
+  const [profile, tastingsCount] = await db.transaction('r', db.wines, db.tastings, db.meta,
+    () => Promise.all([buildTasteProfile(), db.tastings.count()]));
+  const prompt = buildPromptS5(profile);
+  const hash = await hashBlobs([...images, new Blob([JSON.stringify([prompt, tastingsCount])])]);
   const cacheId = `s5:${hash}`;
   const now = new Date().toISOString();
   const hit = await db.aiCache.get(cacheId);
   if (hit && hit.expiresAt > now) {
-    console.debug('[s5] из кэша по хэшу фото');
+    console.debug('[s5] повторный анализ из кэша');
     return hit.payload;
   }
 
-  const profile = await buildTasteProfile();
-  const tastingsCount = await db.tastings.count();
-  console.debug(`[s5] режим: ${profile ? 'персональный (Б)' : 'холодный старт (А)'}`);
-  if (profile) console.debug('[s5] профиль в промпте:\n' + profile);
   let body;
   try {
     body = JSON.stringify({
       kind: 's5',
-      prompt: buildPromptS5(profile),
+      prompt,
       images: await Promise.all(images.map(blobToBase64)),
     });
   } catch {

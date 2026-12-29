@@ -413,7 +413,7 @@ export default function WineScreen() {
         : (lastTasting?.totalScore ?? 0);
   const isWishlist = wine.status === 'wishlist';
 
-  const onHeart = () => moveTo(wine.id, isWishlist ? 'cellar' : 'wishlist');
+  const onHeart = () => moveTo(wine.id, isWishlist ? 'unwish' : 'wishlist');
 
   const onDelete = async () => {
     const n = tastings?.length ?? 0;
@@ -425,7 +425,6 @@ export default function WineScreen() {
 
   const onBuy = async () => {
     await moveTo(wine.id, 'cellar');
-    await updateWine(wine.id, { quantity: 1 });
     setToast('В погребе! Количество и место поправь в редактировании');
   };
 
@@ -468,6 +467,7 @@ export default function WineScreen() {
       const date = wine.historyAt ? ` · ${fmtDate(wine.historyAt)}` : '';
       if (wine.historyReason === 'scanned') return `📷 Отсканировано${date}`;
       if (wine.historyReason === 'winelist') return `📋 Из винной карты${date}`;
+      if (wine.historyReason === 'saved') return `Из списка желаний${date}`;
       return `Выпито${date}`;
     }
     const parts = [`${wine.quantity} бут.`];
@@ -488,7 +488,6 @@ export default function WineScreen() {
 
   const moveFromBanner = async (target) => {
     await moveTo(wine.id, target);
-    if (target === 'cellar') await updateWine(wine.id, { quantity: 1 });
     setScanBanner(target);
   };
 

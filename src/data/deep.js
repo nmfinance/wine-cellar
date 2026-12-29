@@ -1,40 +1,34 @@
 import { db } from '../db.js';
 import { askDeepWine } from '../api/ai.js';
+import { buildPromptS6 } from '../ai/prompts.js';
 
-// S6 «Глубже о вине»: один раз на вино, кэш навсегда в wine.aiDeep.
-// Guard в памяти — чтобы неудачный запрос не долбился при каждом рендере
-// (после перезапуска приложения попытка повторится).
-const requested = new Set();
+// Редактирование карточки может обогнать ответ. Проверяем те же входные данные,
+// которые использовались при запросе, в одной транзакции с сохранением.
+const requested = new Map();
 
 export function ensureDeepInfo(wine) {
-  if (!wine?.id || wine.aiDeep || requested.has(wine.id)) return;
-  // для ручных вин без сорта и региона рассказывать не о чем
+  if (!wine?.id || wine.aiDeep) return;
   if (!wine.grapes?.length && !wine.region && !wine.appellation) return;
-  requested.add(wine.id);
-
-  askDeepWine(wine)
-    .then((res) => {
-      if (!res.ok) {
-        console.warn('[deep] S6 не удался:', res.error);
-        requested.delete(wine.id); // позволим повтор позже
-        return;
-      }
-      return db.wines.update(wine.id, {
-        aiDeep: res.data,
-        updatedAt: new Date().toISOString(),
-      });
-    })
-    .catch((err) => {
-      console.error('[deep] S6 ошибка:', err);
-      requested.delete(wine.id);
-    });
+  refreshDeepInfo(wine).catch(() => console.warn('[deep] справка не сохранена'));
 }
 
-// P22: «обновить» в блоке «Глубже о вине» — свежий S6 с перезаписью
-// (старые aiDeep без vintage_note получают поле после обновления)
-export async function refreshDeepInfo(wine) {
-  const res = await askDeepWine(wine);
-  if (!res.ok) return res;
-  await db.wines.update(wine.id, { aiDeep: res.data, updatedAt: new Date().toISOString() });
-  return res;
+export function refreshDeepInfo(wine) {
+  const prompt = buildPromptS6(wine);
+  const pending = requested.get(wine.id);
+  if (pending?.prompt === prompt) return pending.task;
+  const task = askDeepWine(wine).then(async res => {
+    if (!res.ok) return res;
+    return db.transaction('rw', db.wines, async () => {
+      const current = await db.wines.get(wine.id);
+      if (!current || buildPromptS6(current) !== prompt || requested.get(wine.id)?.task !== task) {
+        return { ok: false, error: 'changed' };
+      }
+      await db.wines.update(wine.id, { aiDeep: res.data, updatedAt: new Date().toISOString() });
+      return res;
+    });
+  }).finally(() => {
+    if (requested.get(wine.id)?.task === task) requested.delete(wine.id);
+  });
+  requested.set(wine.id, { prompt, task });
+  return task;
 }

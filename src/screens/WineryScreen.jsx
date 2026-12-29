@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
-import { refreshWineryInfo } from '../data/wineries.js';
+import { refreshWineryInfo, isPassportLoading } from '../data/wineries.js';
 import WineryPhoto from '../components/WineryPhoto.jsx';
 import PlaceEditor from '../components/PlaceEditor.jsx';
 import { onMap, hasPoint } from '../data/mapWines.js';
@@ -156,7 +156,7 @@ export default function WineryScreen() {
     return <p className="mt-10 text-center text-sm text-stone-500">Винодельня не найдена</p>;
 
   const p = winery.passport;
-  const loading = winery.infoStatus === 'loading' || refreshing;
+  const loading = refreshing || (winery.infoStatus === 'loading' && isPassportLoading(id));
   const minimal = p && (p.knownLevel === 'minimal' || winery.known === false);
   const { filled, total } = p ? completeness(winery) : { filled: 0, total: 0 };
 

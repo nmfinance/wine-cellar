@@ -1,7 +1,7 @@
 import { db } from '../db.js';
 import { normalizeName } from './normalize.js';
 import { askGeoCandidates, askWineryInfo } from '../api/ai.js';
-import { geocodeWinery, countryCode, asPoint } from '../api/geocode.js';
+import { geocodeWinery, countryCode, asPoint, pointRank } from '../api/geocode.js';
 
 import { eligibleWines, hasPoint, trusted } from './mapWines.js';
 
@@ -55,13 +55,28 @@ export async function ensureWineryInfo(wine) {
   return winery;
 }
 
-async function fillWineryInfo(winery) {
+// Восстановленная или прерванная запись loading не означает, что запрос ещё идёт.
+const passports = new Map();
+export const isPassportLoading = id => passports.has(id);
+
+function fillWineryInfo(winery) {
+  if (passports.has(winery.id)) return passports.get(winery.id);
+  const task = requestPassport(winery)
+    .catch(async () => {
+      await db.wineries.update(winery.id, { infoStatus: 'error', updatedAt: now() });
+    })
+    .finally(() => passports.delete(winery.id));
+  passports.set(winery.id, task);
+  return task;
+}
+
+async function requestPassport(winery) {
   const res = await askWineryInfo({
     wineryName: winery.name,
     region: winery.region,
     country: winery.country,
   });
-  if (!res.ok) {
+  if (!res.ok || !res.data) {
     console.warn('[winery] S2 не удался:', res.error);
     await db.wineries.update(winery.id, { infoStatus: 'error', updatedAt: now() });
     return;
@@ -90,10 +105,20 @@ async function fillWineryInfo(winery) {
     infoStatus: 'ready',
     updatedAt: now(),
   });
-  console.debug('[winery] паспорт v3 сохранён:', winery.name);
+  if (d.known && d.location_hint) scheduleGeo(winery.id);
 }
 
-const locked = w => !w || w.geoAudit || w.geoStatus === 'manual' || trusted(w);
+const locked = w => !w || w.geoStatus === 'manual' || trusted(w);
+const unique = list => [...new Set(list.filter(Boolean))].sort();
+
+function geoRequest(w, wines) {
+  const regions = unique(wines.map(x => x.region?.trim()));
+  const region = regions.length > 1 ? null : regions[0] || w.region;
+  const addresses = unique(wines.map(x => x.productionAddress?.trim()));
+  const inputs = JSON.stringify([w.name, w.country, region, addresses, w.known && w.locationHint,
+    unique(wines.map(x => x.name))]);
+  return { inputs, region, addresses };
+}
 const running = new Map();
 
 export async function confirmLocation(w, candidate) {
@@ -105,7 +130,7 @@ export async function confirmLocation(w, candidate) {
       throw new Error('changed');
     }
     await db.wineries.update(w.id, {
-      lat: point.lat, lng: point.lng, geoStatus: 'manual', geoAudit: undefined, needsGeocode: false,
+      lat: point.lat, lng: point.lng, geoStatus: 'manual', geoAudit: undefined, geoSuggestion: undefined, needsGeocode: false,
       geoSource: { ...point.geoSource, label: point.geoSource?.label || w.geoAudit?.label || w.region,
         acceptedAt: now(), acceptedApproximation: !candidate }, updatedAt: now(),
     });
@@ -117,22 +142,41 @@ async function locate(id) {
   if (locked(w)) return;
   const wines = (await eligibleWines()).filter(x => x.wineryId === id);
   if (!wines.length) return;
-  const inputs = JSON.stringify([...new Set(wines.map(x => x.productionAddress).filter(Boolean))].sort());
-  if (w.geoVersion === 2 && !w.needsGeocode && w.geoInputs === inputs) return;
+  const { inputs, region, addresses } = geoRequest(w, wines);
+  // Для красной точки после аудита ищем только по новому адресу, саму метку не двигаем.
+  if (w.geoAudit && addresses.length !== 1) {
+    if (w.geoSuggestion) await db.wineries.update(id, { geoSuggestion: undefined, geoInputs: undefined });
+    return;
+  }
+  if (w.geoVersion === 3 && !w.needsGeocode && w.geoInputs === inputs) return;
   const attempts = (w.geoRetries || 0) + 1;
+  const expiredSuggestion = w.geoSuggestion && !addresses.includes(w.geoSuggestion.geoSource.query);
   let patch;
   try {
     if (!navigator.onLine) throw new Error('offline');
-    const point = await geocodeWinery(w, wines, askGeoCandidates);
-    patch = { geoVersion: 2, geoInputs: inputs, geoTriedAt: now(), needsGeocode: false, geoRetries: 0 };
-    if (point && (!hasPoint(w) || point.geoStatus === 'ok')) Object.assign(patch, point);
-    else patch.geoStatus = hasPoint(w) ? 'approximate' : 'manual_needed';
+    const point = await geocodeWinery({ ...w, region }, wines, askGeoCandidates);
+    patch = { geoVersion: 3, geoInputs: inputs, geoTriedAt: now(), needsGeocode: false, geoRetries: 0 };
+    if (w.geoAudit) {
+      patch.geoSuggestion = point?.geoSource.precision === 'address' ? point : undefined;
+    } else if (point && (!hasPoint(w) || pointRank(point) > pointRank(w) ||
+        (inputs !== w.geoInputs && pointRank(point) === pointRank(w)))) {
+      Object.assign(patch, point);
+    } else {
+      patch.geoStatus = hasPoint(w) ? 'approximate' : 'manual_needed';
+    }
   } catch {
     patch = { needsGeocode: true, geoRetries: attempts, geoTriedAt: now() };
+    if (expiredSuggestion) patch.geoSuggestion = undefined;
   }
   await db.transaction('rw', db.wineries, db.wines, db.tastings, async () => {
     const current = await db.wineries.get(id);
-    if (locked(current) || !(await eligibleWines()).some(x => x.wineryId === id)) return;
+    if (locked(current) || current.geoAudit?.version !== w.geoAudit?.version) return;
+    const latest = (await eligibleWines()).filter(x => x.wineryId === id);
+    if (!latest.length) return;
+    if (geoRequest(current, latest).inputs !== inputs) {
+      scheduleGeo(id);
+      return;
+    }
     await db.wineries.update(id, { ...patch, updatedAt: now() });
   });
   if (patch.needsGeocode && navigator.onLine && attempts < 3) {
@@ -141,18 +185,29 @@ async function locate(id) {
 }
 
 function scheduleGeo(id) {
-  if (running.has(id)) return running.get(id);
-  const task = locate(id).catch(() => console.warn('[geo] повтор при запуске'))
+  const pending = running.get(id);
+  if (pending) {
+    pending.repeat = true;
+    return pending.task;
+  }
+  const state = {};
+  state.task = (async () => {
+    do {
+      state.repeat = false;
+      await locate(id);
+    } while (state.repeat);
+  })().catch(() => console.warn('[geo] повтор при запуске'))
     .finally(() => running.delete(id));
-  running.set(id, task);
-  return task;
+  running.set(id, state);
+  return state.task;
 }
 
 export async function backfillGeocode() {
   if (!navigator.onLine) return;
   const ids = new Set();
+  const existing = new Set(await db.wineries.toCollection().primaryKeys());
   for (const wine of await eligibleWines()) {
-    if (wine.wineryId) ids.add(wine.wineryId);
+    if (wine.wineryId && existing.has(wine.wineryId)) ids.add(wine.wineryId);
     else if (wine.wineryName?.trim()) await ensureWineryInfo(wine);
   }
   for (const id of ids) await scheduleGeo(id);

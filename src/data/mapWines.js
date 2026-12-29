@@ -26,11 +26,14 @@ export async function mapEntries() {
     byId.get(wine.wineryId).push(wine);
   }
   const wineries = await db.wineries.filter(w => byId.has(w.id)).toArray();
-  return Promise.all(wineries.map(async winery => {
+  const found = new Set(wineries.map(w => w.id));
+  const unlinked = eligible.filter(wine => !found.has(wine.wineryId));
+  const entries = await Promise.all(wineries.map(async winery => {
     const wines = byId.get(winery.id);
     const scores = (await Promise.all(wines.map(w => wineScore(w, mode)))).filter(s => s != null);
     const avg = !scores.length ? null : mode === 'best' ? Math.max(...scores) :
       scores.reduce((sum, score) => sum + score, 0) / scores.length;
     return { winery, wines, avg, tastedCount: scores.length };
   }));
+  return { entries, unlinked };
 }

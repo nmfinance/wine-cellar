@@ -55,7 +55,7 @@ const STATUS_LABEL = (w) =>
         ? 'отсканировано'
         : w.historyReason === 'winelist'
           ? 'из винной карты'
-          : 'выпито';
+          : w.historyReason === 'saved' ? 'из списка желаний' : 'выпито';
 
 export default function MapScreen() {
   const navigate = useNavigate();
@@ -82,10 +82,11 @@ export default function MapScreen() {
   const [countrySheetOpen, setCountrySheetOpen] = useState(false);
 
   const [unplacedOpen, setUnplacedOpen] = useState(false);
-  const entries = useLiveQuery(mapEntries);
+  const { entries, unlinked = [] } = useLiveQuery(mapEntries) ?? {};
   const points = useMemo(() => entries?.filter(p => hasPoint(p.winery)), [entries]);
   const missing = (entries || []).filter(p => !hasPoint(p.winery));
 
+  const missingCount = missing.length + unlinked.length;
   const shownPoints = useMemo(
     () =>
       countryFilter.length
@@ -133,13 +134,19 @@ export default function MapScreen() {
         });
       }
     }
+    for (const w of unlinked) {
+      if (matchesQuery([w.name, w.wineryName], q)) {
+        out.push({ kind: 'unlinked', id: w.id, title: w.name, sub: 'Укажи винодельню' });
+      }
+    }
     return out.slice(0, 6);
-  }, [searchQuery, wineriesAll, winesAll]);
+  }, [searchQuery, wineriesAll, winesAll, unlinked]);
 
   const pickSuggestion = s => {
     setSearchOpen(false);
     setSearchQuery('');
     setUnplacedOpen(false);
+    if (s.kind === 'unlinked') return navigate(`/wine/${s.id}/edit`);
     const id = s.kind === 'wine' ? s.wineryId : s.id;
     const w = wineriesAll.find(x => x.id === id);
     if (!w) return;
@@ -497,10 +504,10 @@ export default function MapScreen() {
               <Search className="size-4" />
             </button>
           )}
-          {!searchOpen && missing.length > 0 && (
+          {!searchOpen && missingCount > 0 && (
             <button onClick={() => setUnplacedOpen(true)}
               className="rounded-full bg-white px-3 py-2 text-xs font-medium text-red-700 shadow dark:bg-stone-900 dark:text-red-300">
-              Без точки · {missing.length}
+              Без точки · {missingCount}
             </button>
           )}
           <button
@@ -561,6 +568,8 @@ export default function MapScreen() {
         <div className="max-h-[65dvh] overflow-y-auto p-4">
           {missing.map(({ winery }) => <button key={winery.id} className="block w-full py-3 text-left"
             onClick={() => pickSuggestion(winery)}>{winery.name}</button>)}
+          {unlinked.map(w => <button key={w.id} className="block w-full py-3 text-left"
+            onClick={() => pickSuggestion({ kind: 'unlinked', id: w.id })}>{w.name} · Укажи винодельню</button>)}
         </div>
       </BottomSheet>
 

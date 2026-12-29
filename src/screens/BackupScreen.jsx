@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, CloudUpload, RefreshCw } from 'lucide-react';
 import { db } from '../db.js';
+import { release } from '../version.js';
 import { authorize, diskMessage, getToken, logout } from '../api/yadisk.js';
 import { listBackups, RestoreError, restoreBackup, runBackup } from '../data/backup.js';
 import { useOnline } from '../components/OfflineBadge.jsx';
@@ -10,7 +11,7 @@ import { pluralize } from '../utils/plural.js';
 import Toast from '../components/Toast.jsx';
 import { applyGeoPatch, auditKey, olderPatches, geoError, getGeoFailure, subscribeGeoFailure, syncGeoPatch, undoGeoPatch } from '../data/geoPatch.js';
 
-const formatSnapshot = (name) => name.split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
+const formatSnapshot = (name) => name.replace(/\.\d{3}$/, '').split('T').map((part, i) => i ? part.replaceAll('-', ':') : part).join(' · ');
 
 const fmtDateTime = (iso) => {
   if (!iso) return null;
@@ -148,7 +149,7 @@ export default function BackupScreen() {
         <ArrowLeft className="size-4" /> Назад
       </button>
       <h1 className="text-xl font-semibold">Бэкап</h1>
-      <p className="text-xs text-stone-500">Версия P23.4</p>
+      <p className="text-xs text-stone-500">Версия {release}</p>
       {!online && <p className="mt-3 text-sm">Для работы с Яндекс.Диском нужен интернет.</p>}
       {restoreError && (
         <p role="alert" className="mt-3 text-sm text-amber-800 dark:text-amber-200">

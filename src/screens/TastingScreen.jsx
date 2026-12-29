@@ -3,22 +3,18 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, ChevronDown, Trash2 } from 'lucide-react';
 import { db } from '../db.js';
+import { totalOf, scoreText } from '../data/tastings.js';
 import { scoreBadgeClasses } from '../theme.js';
 import { usePageTitle } from '../utils/title.js';
 import Slider from '../components/Slider.jsx';
 import VoiceInput from '../components/VoiceInput.jsx';
-
-const round1 = (n) => Math.round(n * 10) / 10;
 
 // Секция дозаполнения после аэрации: заметка + опциональная корректировка оценок
 function AerationFill({ tasting, onDone }) {
   const [text, setText] = useState(tasting.aerationNotes ?? '');
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [scores, setScores] = useState({ ...tasting.scores });
-  const total = round1(
-    (scores.appearance ?? 0) + (scores.nose ?? 0) + (scores.taste ?? 0) +
-    (scores.finish ?? 0) + (scores.overall ?? 0)
-  );
+  const total = totalOf(scores);
   const set = (key, v) => setScores((s) => ({ ...s, [key]: v }));
 
   const finish = async () => {
@@ -27,7 +23,7 @@ function AerationFill({ tasting, onDone }) {
       aerationPending: false,
       ...(adjustOpen
         ? {
-            scores: Object.fromEntries(Object.entries(scores).map(([k, v]) => [k, round1(v)])),
+            scores,
             totalScore: total,
           }
         : {}),
@@ -72,7 +68,7 @@ function AerationFill({ tasting, onDone }) {
               min={0}
               max={max}
               step={0.05}
-              valueText={`${round1(scores[key] ?? 0).toFixed(1)}/${max.toFixed(1)}`}
+              valueText={`${scoreText(scores[key] ?? 0)}/${max.toFixed(1)}`}
             />
           ))}
           <p className="mt-1 text-right text-sm font-semibold">
@@ -340,7 +336,7 @@ export default function TastingScreen() {
         {scoreRows.map(([label, value, max]) => (
           <div key={label} className="flex justify-between py-0.5 text-[13px]">
             <span className="text-stone-500 dark:text-stone-400">{label}</span>
-            <span className="tabular-nums">{value != null ? value.toFixed(1) : '—'}/{max.toFixed(1)}</span>
+            <span className="tabular-nums">{value != null ? scoreText(value) : '—'}/{max.toFixed(1)}</span>
           </div>
         ))}
       </Card>

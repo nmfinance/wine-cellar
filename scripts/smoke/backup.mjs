@@ -10,6 +10,10 @@ const base = 'http://127.0.0.1:4193/wine-cellar/'
 const folder = '2026-09-11T12-30'
 const dbPath = 'app:/backups/' + folder + '/db.json'
 const files = new Map()
+const empty = '2026-09-11T12-31'
+const folders = new Set([empty, 'other'])
+const deleted = []
+let failDb = false
 const attempts = new Map()
 let broken = true
 let blocked = false
@@ -27,6 +31,25 @@ try {
     if (req.url().startsWith(base)) return route.continue()
     if (url.hostname === 'cloud-api.yandex.net') {
       if (blocked === 'api') return route.abort()
+      if (req.method() === 'PUT' && path.startsWith('app:/backups/')) {
+        folders.add(path.split('/').pop())
+        return route.fulfill({status:201})
+      }
+      if (req.method() === 'DELETE') {
+        deleted.push(path)
+        folders.delete(path.split('/').pop())
+        files.delete(path+'/db.json')
+        return route.fulfill({status:204})
+      }
+      if (url.searchParams.has('offset') && path.startsWith('app:/backups')) {
+        const offset = Number(url.searchParams.get('offset'))
+        const all = path === 'app:/backups'
+          ? [...folders].map(name=>({name,type:'dir'}))
+          : [...files].filter(([key])=>key.startsWith(path+'/')).map(([key,data])=>({
+              name:key.slice(path.length+1),size:data.length,type:'file'
+            }))
+        return route.fulfill({json:{_embedded:{offset,total:all.length,items:all.slice(offset,offset+3)}}})
+      }
       if (path === 'app:/photos' && url.searchParams.has('offset')) {
         const offset = Number(url.searchParams.get('offset'))
         const all = [...files].filter(([key])=>key.startsWith('app:/photos/')).map(([key,data])=>({
@@ -52,6 +75,7 @@ try {
         files.set(path, req.postDataBuffer())
         return route.fulfill({status:423})
       }
+      if (failDb && path.endsWith('/db.json')) return route.fulfill({status:403})
       if (broken && path.includes('/broken')) return route.fulfill({ status:403 })
       if (path.endsWith('/slow.jpg') && attempts.get(path) === 1) return route.fulfill({ status:503 })
       files.set(path, req.postDataBuffer())
@@ -101,8 +125,11 @@ try {
   legacy.wines[0].name = 'After'
   legacy.photos = [{id:'image1',wineId:legacy.wines[0].id,kind:'label',order:0}]
   const restore = async dump => {
+    folders.add(folder)
     files.set(dbPath,Buffer.from(JSON.stringify(dump)))
     await button('Восстановить из копии').click()
+    await button('2026-09-11 · 12:30').waitFor()
+    assert.equal(await button('2026-09-11 · 12:31').count(),0)
     await button('2026-09-11 · 12:30').click()
   }
   const reject = async (label,dump) => {
@@ -205,6 +232,26 @@ try {
   assert.ok(full().some(([,file])=>JSON.parse(file)._backup?.counts.photos===95))
   console.log('Only 3 remaining photos retried, full backup OK')
   await page.getByText('Бэкап готов',{exact:true}).waitFor({state:'hidden'})
+  // The index claims this file is safe, but the object is gone.
+  const afterSuccess = async () => {
+    await button('Сделать бэкап сейчас').click()
+    await page.getByText('Бэкап готов',{exact:true}).waitFor()
+    await page.getByText('Бэкап готов',{exact:true}).waitFor({state:'hidden'})
+  }
+  files.delete('app:/photos/pic9.jpg')
+  await afterSuccess()
+  assert.equal(attempts.get('app:/photos/pic9.jpg'),2)
+  assert.deepEqual(files.get('app:/photos/pic9.jpg'),picture)
+  const beforeCorrupt = full().length
+  const damaged = Buffer.from(picture)
+  damaged[0] ^= 1
+  files.set('app:/photos/pic9.jpg',damaged)
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText(/Не загружено фото — 1/).waitFor()
+  assert.equal(full().length,beforeCorrupt)
+  assert.equal(attempts.get('app:/photos/pic9.jpg'),2)
+  files.set('app:/photos/pic9.jpg',picture)
+  console.log('Stale index repaired, same-size conflict does not overwrite shared photos OK')
   const indexWrites = attempts.get('app:/photos-index.json')
   blocked = true
   files.delete('app:/photos/pic4.jpg')
@@ -214,6 +261,37 @@ try {
   assert.equal(attempts.get('app:/photos/pic7.jpg'),1)
   assert.equal(attempts.get('app:/photos-index.json'),indexWrites)
   console.log('Blocked index download, paged photo listing and missing file OK')
+  await page.getByText('Бэкап готов',{exact:true}).waitFor({state:'hidden'})
+  blocked = false
+  // Start retention scenario with exactly five old valid snapshots, regardless of startup auto-backup.
+  for (const [path] of full()) files.delete(path)
+  folders.clear()
+  folders.add(empty)
+  folders.add('other')
+  deleted.length = 0
+  for (const name of [folder,'2026-09-11T12-32','2026-09-11T12-33','2026-09-11T12-34','2026-09-11T12-36']) {
+    folders.add(name)
+    files.set('app:/backups/'+name+'/db.json',Buffer.from(JSON.stringify(original)))
+  }
+  failDb = true
+  const oldFolders = new Set(folders)
+  await button('Сделать бэкап сейчас').click()
+  await page.getByText(/Неудачная попытка/).waitFor()
+  const failedDir = [...folders].find(name=>!oldFolders.has(name))
+  assert.ok(failedDir)
+  assert.deepEqual(deleted,[])
+  failDb = false
+  folders.add('2026-09-11T12-35')
+  files.set('app:/backups/2026-09-11T12-35/db.json',Buffer.from('{}'))
+  await afterSuccess()
+  assert.equal(full().length,6) // 5 valid and 1 invalid
+  assert.deepEqual(deleted,['app:/backups/'+folder])
+  assert.ok(folders.has(empty) && folders.has(failedDir) && folders.has('other'))
+  await button('Восстановить из копии').click()
+  await page.getByRole('button',{name:'2026-09-11 · 12:35',exact:true}).waitFor()
+  const shown = await page.getByRole('button',{name:/^\d{4}-\d{2}-\d{2} · /}).count()
+  assert.equal(shown,6) // only folders containing db.json, including the damaged legacy dump
+  console.log('Failed db upload, pagination, foreign and empty folders, retention of five valid copies OK')
   blocked = 'api'
   await button('Сделать бэкап сейчас').click()
   await page.getByText(/Неудачная попытка/).waitFor()

@@ -31,6 +31,31 @@ const median = (nums) => {
 const fmtDate = (iso) =>
   new Date(iso).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }).replace(' г.', '');
 
+// Не переносить отметки между одноимёнными винами разных лет и производителей.
+const positionKey = p => JSON.stringify([
+  normalizeName(p.name), normalizeName(p.winery), String(p.year ?? ''),
+  normalizeName(p.country), normalizeName(p.appellation),
+]);
+
+function mergeSavedPositions(previous, next) {
+  const unique = rows => {
+    const byKey = new Map();
+    for (const row of rows) {
+      const key = positionKey(row);
+      byKey.set(key, byKey.has(key) ? null : row);
+    }
+    return byKey;
+  };
+  const old = unique(previous);
+  const current = unique(next);
+  return next.map(p => {
+    const key = positionKey(p);
+    const saved = old.get(key);
+    return saved?.wineId && current.get(key)
+      ? { ...p, wineId: saved.wineId, savedAs: saved.savedAs } : p;
+  });
+}
+
 // /winelist/:id — результат анализа карты по макету
 export default function WineListResultScreen() {
   const { id } = useParams();
@@ -110,25 +135,36 @@ export default function WineListResultScreen() {
   const saveFromPosition = async (pos, target) => {
     if (positions[pos.idx].wineId) return;
     const isTasting = target === 'tasting';
-    const wine = await addWine({
-      name: pos.name,
-      wineryName: '',
-      year: pos.year ?? null,
-      color: COLOR_MAP[pos.color?.toLowerCase()] ?? 'red',
-      grapes: pos.grapes ? [{ name: pos.grapes, percent: null }] : [],
-      appellation: pos.appellation ?? null,
-      country: pos.country ?? null,
-      price: pos.price_menu ?? null,
-      quantity: 0,
-      source: 'winelist',
-      status: isTasting ? 'history' : 'wishlist',
-      historyReason: isTasting ? 'winelist' : null,
-      historyAt: isTasting ? new Date().toISOString() : null,
-    });
-    const updatedPositions = positions.map((p, i) =>
-      i === pos.idx ? { ...p, wineId: wine.id, savedAs: target } : p
-    );
-    await db.restaurantScans.update(id, { result: { ...scan.result, positions: updatedPositions } });
+    let wine;
+    try {
+      wine = await db.transaction('rw', db.restaurantScans, db.wines, async () => {
+        const current = await db.restaurantScans.get(id);
+        const row = current?.result?.positions?.[pos.idx];
+        if (!row || row.wineId || positionKey(row) !== positionKey(pos)) return null;
+        const record = await addWine({
+          name: pos.name,
+          wineryName: typeof pos.winery === 'string' ? pos.winery.trim() : '',
+          year: pos.year ?? null,
+          color: COLOR_MAP[pos.color?.toLowerCase()] ?? 'red',
+          grapes: pos.grapes ? [{ name: pos.grapes, percent: null }] : [],
+          appellation: pos.appellation ?? null,
+          country: pos.country ?? null,
+          price: pos.price_menu ?? null,
+          quantity: 0,
+          source: 'winelist',
+          status: isTasting ? 'history' : 'wishlist',
+          historyReason: isTasting ? 'winelist' : null,
+          historyAt: isTasting ? new Date().toISOString() : null,
+        });
+        current.result.positions[pos.idx] = { ...row, wineId: record.id, savedAs: target };
+        await db.restaurantScans.put(current);
+        return record;
+      });
+    } catch {
+      setToast('Вино не сохранено. Проверь свободное место и повтори.');
+      return;
+    }
+    if (!wine) return;
     if (isTasting) {
       navigate(`/wine/${wine.id}/taste`, {
         state: { place: scan.restaurantName || 'restaurant' },
@@ -147,40 +183,31 @@ export default function WineListResultScreen() {
     try {
       const newBlob = await compressImage(file);
       const oldPhotos = await Promise.all(scan.photoIds.map((pid) => db.photos.get(pid)));
-      const blobs = [...oldPhotos.filter(Boolean).map((p) => p.blob), newBlob];
+      if (oldPhotos.some(p => !p?.blob)) throw new Error('missing menu page');
+      const blobs = [...oldPhotos.map(p => p.blob), newBlob];
       const res = await analyzeWineList(blobs);
       if (!res.ok || !(res.data.positions?.length >= 3)) {
         setToast('Дозапрос не удался — карта не распозналась');
         return;
       }
-      const pid = crypto.randomUUID();
-      await db.photos.add({
-        id: pid,
-        wineId: null,
-        tastingId: null,
-        scanId: id,
-        blob: newBlob,
-        kind: 'winelist',
-        order: scan.photoIds.length,
-        createdAt: new Date().toISOString(),
-      });
-      // перенести метки сохранённых вин в новый результат (иначе ✓ потеряются)
-      const savedByName = new Map(
-        positions
-          .filter((p) => p.wineId)
-          .map((p) => [normalizeName(p.name), { wineId: p.wineId, savedAs: p.savedAs }])
-      );
-      const mergedPositions = (res.data.positions ?? []).map((p) => {
-        const saved = savedByName.get(normalizeName(p.name));
-        return saved ? { ...p, ...saved } : p;
-      });
-      await db.restaurantScans.update(id, {
-        photoIds: [...scan.photoIds, pid],
-        result: { ...res.data, positions: mergedPositions },
+      await db.transaction('rw', db.restaurantScans, db.photos, async () => {
+        const current = await db.restaurantScans.get(id);
+        if (!current || current.photoIds.length !== scan.photoIds.length) throw new Error('changed');
+        const pid = crypto.randomUUID();
+        await db.photos.add({
+          id: pid, wineId: null, tastingId: null, scanId: id, blob: newBlob,
+          kind: 'winelist', order: current.photoIds.length, createdAt: new Date().toISOString(),
+        });
+        await db.restaurantScans.update(id, {
+          photoIds: [...current.photoIds, pid],
+          result: { ...res.data, positions: mergeSavedPositions(current.result.positions, res.data.positions) },
+        });
       });
       enrichedRef.current = false;
       setVivino({});
       setToast('Карта обновлена');
+    } catch {
+      setToast('Не удалось добавить страницу. Предыдущая карта сохранена.');
     } finally {
       setBusyPage(false);
     }

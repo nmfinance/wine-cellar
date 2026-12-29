@@ -3,8 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { ArrowLeft, Camera, Minus, Plus, Settings, X } from 'lucide-react';
 import { db } from '../db.js';
-import { addWine, updateWine } from '../data/wines.js';
-import { ensureWineryInfo } from '../data/wineries.js';
+import { isBottlePhoto, saveWineWithPhotos } from '../data/wines.js';
 import { listRacks, shelfOccupancy } from '../data/cellar.js';
 import { compressImage } from '../utils/image.js';
 import CellarStructureEditor from '../components/CellarStructureEditor.jsx';
@@ -128,6 +127,7 @@ export function WineForm({
     db.photos
       .where('wineId')
       .equals(wine.id)
+      .filter(isBottlePhoto)
       .sortBy('order')
       .then((list) => {
         if (!alive) return;
@@ -229,19 +229,17 @@ export function WineForm({
         notes: f.notes.trim() || null,
       };
 
-      let wineId;
+      let patch;
       if (mode === 'edit') {
-        const patch = { ...data };
+        patch = { ...data };
         patch.confidence = null; // пользователь проверил поля — рамки и точки гаснут
         if (wine.status === 'cellar') {
           patch.quantity = f.quantity;
           patch.location = f.rackId && f.shelf != null ? { rackId: f.rackId, shelf: f.shelf } : null;
           patch.locationFreeText = f.locationFreeText.trim() || null;
         }
-        await updateWine(wine.id, patch);
-        wineId = wine.id;
       } else {
-        const rec = await addWine({
+        patch = {
           ...data,
           status,
           source,
@@ -256,9 +254,7 @@ export function WineForm({
           ...(initialData?.aiReference ? { aiReference: initialData.aiReference } : {}),
           ...(confidence ? { confidence } : {}),
           ...(vivinoRef.current ? { vivino: vivinoRef.current } : {}),
-        });
-        wineId = rec.id;
-        await ensureWineryInfo(rec); // винодельня + асинхронная справка S2
+        };
       }
 
       // ручной рейтинг Vivino (перебивает найденное сканом, сохраняя матч)
@@ -279,31 +275,13 @@ export function WineForm({
               checkedAt: now,
               manual: true,
             };
-        await updateWine(wineId, { vivino });
+        patch.vivino = vivino;
       }
 
-      // фото: удалить убранные, дописать новые, переупорядочить
-      await db.transaction('rw', db.photos, async () => {
-        if (removedIds.length) await db.photos.bulkDelete(removedIds);
-        let order = 0;
-        for (const p of photos) {
-          const kind = order === 0 ? 'label' : 'back_label';
-          if (p.existing) await db.photos.update(p.id, { order, kind });
-          else
-            await db.photos.add({
-              id: crypto.randomUUID(),
-              wineId,
-              tastingId: null,
-              blob: p.blob,
-              kind,
-              order,
-              createdAt: new Date().toISOString(),
-            });
-          order++;
-        }
-      });
-
-      navigate(`/wine/${wineId}`, { replace: true, state: { toast: 'Сохранено' } });
+      const saved = await saveWineWithPhotos(mode === 'edit' ? wine.id : null, patch, photos, removedIds);
+      navigate(`/wine/${saved.id}`, { replace: true, state: { toast: 'Сохранено' } });
+    } catch {
+      setToast('Вино и фото не сохранены. Проверь свободное место и повтори.');
     } finally {
       setSaving(false);
     }
@@ -564,7 +542,8 @@ export function WineForm({
               <button
                 type="button"
                 aria-label="Меньше"
-                onClick={() => set('quantity', Math.max(0, f.quantity - 1))}
+                disabled={f.quantity <= 1}
+                onClick={() => set('quantity', Math.max(1, f.quantity - 1))}
                 className="grid size-10 place-items-center rounded-lg border border-stone-300 dark:border-stone-600"
               >
                 <Minus className="size-4" />

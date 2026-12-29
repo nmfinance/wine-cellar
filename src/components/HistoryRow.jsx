@@ -61,6 +61,8 @@ export default function HistoryRow({ wine }) {
     );
   } else if (wine.historyReason === 'scanned') {
     subtitle = `📷 скан в магазине${day ? ` · ${day}` : ''}`;
+  } else if (wine.historyReason === 'saved') {
+    subtitle = 'из списка желаний';
   } else if (wine.historyReason === 'winelist') {
     // название ресторана появится, когда сканы карт начнут ссылаться на вина
     subtitle = `📷 из винной карты${day ? ` · ${day}` : ''}`;

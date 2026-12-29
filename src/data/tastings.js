@@ -5,14 +5,16 @@ import { pluralize } from '../utils/plural.js';
 
 const now = () => new Date().toISOString();
 
-const round1 = (n) => Math.round(n * 10) / 10;
-
-export function totalOf(scores) {
-  const { appearance = 0, nose = 0, taste = 0, finish = 0, overall = 0 } = scores ?? {};
-  return round1(appearance + nose + taste + finish + overall);
+// Ползунки идут с шагом 0,05. Складываем сотые, округляем только итог.
+export function totalOf(scores = {}) {
+  const cents = ['appearance', 'nose', 'taste', 'finish', 'overall']
+    .reduce((sum, key) => sum + Math.round((scores?.[key] ?? 0) * 100), 0);
+  return Math.round(cents / 10) / 10;
 }
 
-export async function addTasting(wineId, data) {
+export const scoreText = n => Number(n).toFixed(2).replace(/(\.\d)0$/, '$1');
+
+export async function addTasting(wineId, data, glass = null) {
   const ts = now();
   const tasting = {
     id: crypto.randomUUID(),
@@ -35,10 +37,17 @@ export async function addTasting(wineId, data) {
     updatedAt: ts,
   };
   tasting.totalScore = data.totalScore ?? totalOf(tasting.scores);
-  await db.tastings.add(tasting);
-
-  const wine = await db.wines.get(wineId);
-  if (wine) await queueWine(wine);
+  const wine = await db.transaction('rw', db.wines, db.tastings, db.photos, async () => {
+    const current = await db.wines.get(wineId);
+    if (!current) throw new Error('missing wine');
+    await db.tastings.add(tasting);
+    if (glass) await db.photos.add({
+      id: crypto.randomUUID(), wineId, tastingId: tasting.id, blob: glass,
+      kind: 'glass', order: 99, createdAt: ts,
+    });
+    return current;
+  });
+  queueWine(wine).catch(() => console.warn('[geo] повтор при запуске'));
   return tasting;
 }
 
