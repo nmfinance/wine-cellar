@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core'
+import assert from 'node:assert/strict'
 import { preview } from 'vite'
 import { fileURLToPath } from 'node:url'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -42,6 +43,25 @@ try {
   if (!navigation?.fromServiceWorker()) throw Error('New tab missed service worker')
   await fresh.getByText('Test Codex 2026').first().waitFor({timeout:7500})
   console.log('New tab offline OK')
+  const sommelier = fresh.getByRole('button',{name:'Сомелье',exact:true})
+  const search = fresh.getByRole('searchbox')
+  for (const [path,width] of [['/',320],['/wishlist',360],['/history',375],['/',390]]) {
+    await fresh.setViewportSize({width,height:720})
+    await fresh.goto(base+'#'+path)
+    await fresh.getByText('офлайн',{exact:true}).waitFor()
+    await search.fill('Codex')
+    if (process.env.PROFILE_SCREENSHOTS) await fresh.screenshot({path:process.env.PROFILE_SCREENSHOTS+'/entry-'+width+'.png'})
+    const header = fresh.locator('header').first()
+    assert.ok(await header.evaluate(el=>el.scrollWidth<=el.clientWidth &&
+      [...el.children].every(c=>Math.abs(c.offsetTop+c.offsetHeight/2-el.offsetHeight/2)<10)))
+    await sommelier.click()
+    const profileView = fresh.getByRole('dialog',{name:'Мой вкус'})
+    await profileView.getByText('Твой сомелье',{exact:true}).waitFor()
+    await profileView.getByRole('button',{name:'Закрыть профиль'}).click()
+    assert.equal(fresh.url(),base+'#'+path)
+    assert.equal(await search.inputValue(),'Codex')
+  }
+  console.log('Sommelier in all three headers offline, one tap, return to search OK')
   await page.reload()
   await page.getByText('Для работы с Яндекс.Диском нужен интернет.').waitFor()
   if (await page.getByRole('button',{name:'Подключить Яндекс.Диск'}).isEnabled()) throw Error('OAuth enabled offline')

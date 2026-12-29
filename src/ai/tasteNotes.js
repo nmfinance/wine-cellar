@@ -137,6 +137,18 @@ export function parseSignals(items, index, fields) {
   return result;
 }
 
+// Короткий фрагмент может обрываться прямо перед оговоркой. Проверяем
+// предложение автора при чтении, в том числе для уже сохранённых разборов.
+function contradictsComplexity(text,start,quote) {
+  const before = text.slice(0,start).split(/[.!?…\n]/).at(-1);
+  const after = text.slice(start+quote.length).split(/[.!?…\n]/)[0];
+  const sentence = (before+quote+after).toLowerCase().replace(/ё/g,'е');
+  // «Сложный аромат, но простой вкус» допускает похвалу отдельному свойству.
+  if (/(?:^|[^\p{L}])(?:сложн|многослойн|многогранн)/iu.test(quote)) return false;
+  const direct = sentence.replace(/(?:^|[^\p{L}])не\s+(?:такое\s+)?(?:уж\s+)?(?:и\s+)?прост(?:ое|ой|ая|ые|ым|ую)(?!\p{L})/gu,' ');
+  return /(?:^|[^\p{L}])(?:прост(?:ое|ой|ая|ые|ым|ую)|несложн\p{L}*|незамысловат\p{L}*|без сложности)(?!\p{L})/u.test(direct);
+}
+
 export function evidence(doc) {
   const result = [];
   const signals = doc.saved?.signals ?? doc.previous?.signals;
@@ -147,6 +159,7 @@ export function evidence(doc) {
     if (!field || !Number.isInteger(s.start) || s.start < 0 || !Number.isInteger(s.length) ||
         s.length < 1 || s.length > 180 || s.start + s.length > field.text.length) continue;
     const quote = field.text.slice(s.start,s.start + s.length);
+    if (s.trait === 'complexity' && s.reaction === 'like' && contradictsComplexity(field.text,s.start,quote)) continue;
     let grape;
     if (s.trait === 'grape') {
       if (!Number.isInteger(s.grapeStart) || s.grapeStart < 0 || !Number.isInteger(s.grapeLength) ||

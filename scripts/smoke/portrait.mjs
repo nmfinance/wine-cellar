@@ -57,9 +57,17 @@ try {
       date:'2026-0'+(i+1)+'-09',notesNow:'TestNote'+i,place:'PrivatePlace',totalScore:8+i/10,
       aromas:i<2?['Яблоко']:['Вишня'],taste:{acidity:i*25,tannins:20,sweetness:0,body:50},aromaIntensity:70,
       changedFields:['score.taste','acidity','tannins','sweetness','body','aromaIntensity']}))
+    // У старой полной анкеты только три отличающихся от исходного значения шкалы.
+    delete records[0].changedFields
+    records[0].taste.balance = 70
+    records[0].taste.body = 70
+    records[0].scores = {nose:2}
+    records[0].finishLength = 30
+    records[3].notesNow = 'TestNote3, но простое'
     for (const [i,{t,stamp}] of (await prepareNotes(records)).entries()) {
       const traits = [['drinkability','balance'],['drinkability','balance'],['drinkability','food_pairing'],['drinkability','alcohol']][i]
       t.tasteAnalysis = {stamp,signals:traits.map(trait=>({source:'now',trait,reaction:trait==='alcohol'?'dislike':'like',start:0,length:9}))}
+      if (i===3) t.tasteAnalysis.signals.push({source:'now',trait:'complexity',reaction:'like',start:0,length:9})
     }
     await db.transaction('rw',db.wines,db.tastings,db.meta,async ()=>{
       await db.tastings.clear()
@@ -70,6 +78,7 @@ try {
   })
   await profile()
   await text('Питкость и баланс').waitFor()
+  assert.equal(await modal.getByText('Сложность',{exact:true}).count(),0)
   await shot('portrait')
   await text('Почему я так думаю').click()
   const proof = modal.locator('details').filter({has:page.getByText('Почему я так думаю',{exact:true})}).first()
@@ -95,6 +104,9 @@ try {
   const graph = page.getByRole('region',{name:'Графический портрет вкуса'})
   await graph.scrollIntoViewIfNeeded()
   assert.equal(await graph.getByRole('meter').count(),5)
+  await graph.getByText('По старым анкетам · 3 из 5 значений').click()
+  await graph.getByText('Раньше все шкалы начинались',{exact:false}).waitFor()
+  assert.ok(await graph.getByText('3 вина · 70/100').count())
   assert.equal(await graph.getByRole('meter',{name:'Кислотность'}).getAttribute('aria-valuenow'),'38')
   await shot('chart')
   await graph.getByRole('combobox').selectOption({index:1})

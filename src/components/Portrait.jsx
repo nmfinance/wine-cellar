@@ -126,7 +126,7 @@ export function TasteChart({state}) {
   const [filter,setFilter] = useState('');
   const styles = state.data.styles.filter(s=>s.rated);
   const style = styles.some(s=>s.style===filter) ? filter : '';
-  const {axes,aromas,n,nose,reactions} = sensoryChart(state.tastings,state.wines,all?0:8,style,state.data.notes);
+  const {axes,aromas,n,nose,reactions,recovered,legacyTotal} = sensoryChart(state.tastings,state.wines,all?0:8,style,state.data.notes);
   const measured = axes.filter(x=>x.n);
   if (!state.data.ratedCount) return null;
   return <section aria-label="Графический портрет вкуса" className={panel}>
@@ -141,6 +141,10 @@ export function TasteChart({state}) {
     </select>}
     {!n ? <p className={muted}>В этой группе пока нет вин. Попробуй «Все оценки».</p> : <>
       <p className={'mt-2 '+muted}>{count(n)} · {measured.length ? 'средняя интенсивность по твоим отметкам. У каждого вина один голос.' : 'из твоих записей'}</p>
+      {legacyTotal>0 && <details className={muted}>
+        <summary className={'cursor-pointer py-3 font-medium '+accent}>По старым анкетам · {recovered} из {legacyTotal} значений</summary>
+        <p>Раньше все шкалы начинались с 70. Я учёл только значения, которые отличаются от 70. Они видны только на графике и не влияют на рекомендации. В новых дегустациях учитываю даже 70, если ты сам двигал ползунок.</p>
+      </details>}
       {measured.map(({title,key,low,high,n,value})=><div key={key} className="mt-4">
         <div className="mb-2 flex items-baseline justify-between gap-2 text-sm"><span>{title}</span>
           <span className={'shrink-0 tabular-nums '+muted}>{count(n)} · {value}/100</span></div>

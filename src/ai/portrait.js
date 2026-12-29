@@ -1,6 +1,5 @@
 import { acceptedScore, styleOf, tastedWines } from './profileCore.js';
 
-// Только положение ползунка, которое сохранил сам дегустатор.
 // Сначала среднее внутри бутылки, затем между разными винами.
 const scales = [
   ['acidity','Кислотность','низкая','высокая'],
@@ -11,16 +10,30 @@ const scales = [
 ];
 const mean = values => values.reduce((a,b) => a+b,0)/values.length;
 
+// С P12 до P24.1 полная анкета сохраняла все пять шкал со стартом на 70.
+// Это только подпись и данные графика. Не дописываем changedFields в базу
+// и не подменяем явные наблюдения для сопоставления вин и советов ИИ.
+const legacyDefault = 70;
+const valid = n => Number.isFinite(n) && n >= 0 && n <= 100;
+const oldForm = t => !Object.hasOwn(t,'changedFields') && t.scores && valid(t.finishLength) &&
+  valid(t.aromaIntensity) && ['acidity','tannins','body','sweetness','balance'].every(k=>valid(t.taste?.[k]));
+
 export function sensoryChart(tastings,wines,minScore=8,style='',notes) {
   const rows = tastedWines(tastings,wines).filter(r => r.score != null && r.score >= minScore &&
     (!style || style === r.style));
   const ids = new Set(rows.map(r => r.wine.id));
+  const records = tastings.filter(t=>ids.has(t.wineId));
+  const legacy = new Set(records.filter(oldForm));
+  let recovered = 0;
   const axes = scales.map(([key,title,low,high]) => {
     const values = new Map();
-    for (const t of tastings) {
-      if (!ids.has(t.wineId) || !Array.isArray(t.changedFields) || !t.changedFields.includes(key)) continue;
+    for (const t of records) {
       const v = key === 'aromaIntensity' ? t[key] : t.taste?.[key];
-      if (!Number.isFinite(v) || v < 0 || v > 100) continue;
+      if (!valid(v)) continue;
+      if (legacy.has(t)) {
+        if (v === legacyDefault) continue;
+        recovered++;
+      } else if (!Array.isArray(t.changedFields) || !t.changedFields.includes(key)) continue;
       if (!values.has(t.wineId)) values.set(t.wineId,[]);
       values.get(t.wineId).push(v);
     }
@@ -30,8 +43,7 @@ export function sensoryChart(tastings,wines,minScore=8,style='',notes) {
   const counts = new Map();
   for (const row of rows) for (const name of row.aromas) counts.set(name,(counts.get(name) || 0)+1);
   const aromas = [...counts].sort(([a,n],[b,m])=>m-n || a.localeCompare(b,'ru')).slice(0,5);
-  // В старых записях нет истории ползунков. Для них можно честно показать,
-  // сколько разных вин вызвали реакцию, но не её численную интенсивность.
+  // Отдельно считаем частоту реакций, независимо от интенсивности.
   const reactions = [];
   for (const g of notes?.all || []) {
     if (g.answer || g.grape) continue;
@@ -41,7 +53,8 @@ export function sensoryChart(tastings,wines,minScore=8,style='',notes) {
     reactions.push({key:g.key,label:traitName(g),total,positive:samples[0].reaction==='like'});
   }
   reactions.sort((a,b)=>b.total-a.total);
-  return {axes,aromas,n:ids.size,nose:rows.filter(r=>r.aromas.length).length,reactions:reactions.slice(0,4)};
+  return {axes,aromas,n:ids.size,nose:rows.filter(r=>r.aromas.length).length,reactions:reactions.slice(0,4),
+    recovered,legacyTotal:legacy.size*scales.length};
 }
 
 export const traitName = g => g.grape || (g.trait === 'drinkability' ? 'Питкость' : g.label);

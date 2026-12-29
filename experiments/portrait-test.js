@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sensoryChart, portraitHistory, leadingGroups } from '../src/ai/portrait.js';
-import { noteSummary, noteAdvice, prepareNotes } from '../src/ai/tasteNotes.js';
+import { noteSummary, noteAdvice, prepareNotes, evidence, parseSignals } from '../src/ai/tasteNotes.js';
 import { computeTasteProfileData, formatTasteProfile } from '../src/ai/profileCore.js';
 import { lessonChoices, matchesLesson } from '../src/ai/lessons.js';
 import { buildSommelierPrompt } from '../src/ai/prompts.js';
@@ -15,6 +15,35 @@ const tastings = wines.map(({id},i)=>({
 const legacy = sensoryChart(tastings.slice(0,2),wines);
 assert.equal(legacy.n,2);
 assert.ok(legacy.axes.every(x=>x.value===null));
+const old = {...tastings[0],scores:{nose:2},finishLength:60,
+  taste:{acidity:0,tannins:70,body:90,sweetness:5,balance:70},aromaIntensity:70};
+const raw = structuredClone(old);
+const recovered = sensoryChart([old],wines);
+assert.deepEqual(recovered.axes.map(x=>x.value),[0,null,90,5,null]);
+assert.equal(recovered.recovered,3);
+assert.equal(recovered.legacyTotal,5);
+const explicit = {...old,id:'second',taste:{...old.taste,acidity:40},changedFields:['score.taste','acidity','tannins']};
+const both = sensoryChart([old,explicit],wines);
+assert.deepEqual(both.axes.map(x=>x.value),[20,70,90,5,null]);
+assert.equal(both.axes[0].n,1);
+assert.equal(both.recovered,3);
+assert.equal(sensoryChart([{...old,changedFields:['score.taste']}],wines).recovered,0);
+assert.equal(sensoryChart([{...old,changedFields:null}],wines).recovered,0);
+assert.deepEqual(old,raw);
+const baseline = formatTasteProfile(computeTasteProfileData([old],wines));
+assert.equal(baseline,formatTasteProfile(computeTasteProfileData([{...old,taste:null}],wines)));
+
+const signals = (text,quote)=>{
+  const fields = [{source:'now',text}];
+  const items = [{index:0,signals:['complexity','drinkability'].map(trait=>({source:'now',trait,reaction:'like',quote}))}];
+  const saved = {signals:parseSignals(items,0,fields)};
+  return evidence({fields,saved}).map(s=>s.trait);
+};
+const fragment = 'Интересное розовое';
+assert.deepEqual(signals(fragment+', но очень простое.',fragment),['drinkability']);
+assert.deepEqual(signals(fragment+', совсем не простое.',fragment),['complexity','drinkability']);
+assert.deepEqual(signals('Простое белое. '+fragment,fragment),['complexity','drinkability']);
+assert.deepEqual(signals('Сложный аромат, простой вкус','Сложный аромат'),['complexity','drinkability']);
 const repeated = [...tastings,{...tastings[3],id:'repeat',taste:{acidity:0}}];
 const chart = sensoryChart(repeated,wines);
 assert.equal(chart.n,4);

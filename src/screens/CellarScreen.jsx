@@ -17,6 +17,7 @@ import FilterSheet from '../components/FilterSheet.jsx';
 import OfflineBadge from '../components/OfflineBadge.jsx';
 import SearchBar from '../components/SearchBar.jsx';
 import TabBar from '../components/TabBar.jsx';
+import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
 import Toast from '../components/Toast.jsx';
 import WineCard from '../components/WineCard.jsx';
 import WineRow from '../components/WineRow.jsx';
@@ -94,6 +95,7 @@ export default function CellarScreen({ tab }) {
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState(emptyFilters);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
+  const [sommelier,setSommelier] = useState(false);
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [historyReason, setHistoryReason] = useState('all');
   const [toast, setToast] = useState(null);
@@ -232,10 +234,18 @@ export default function CellarScreen({ tab }) {
 
   return (
     <div className="flex min-h-dvh flex-col pb-28">
-      <header className="flex items-center justify-between px-4 pt-5 pb-3">
-        <h1 className="text-xl font-medium text-wine-600 dark:text-wine-400">Мой погреб</h1>
-        <div className="flex items-center gap-0.5">
+      <header className="flex flex-wrap items-center gap-x-2 px-4 pt-4 pb-2 max-[360px]:gap-x-1 max-[360px]:px-3">
+        <div className="flex flex-col items-start">
+          <h1 className="text-xl font-medium text-wine-600 max-[360px]:text-[17px] dark:text-wine-400">Мой погреб</h1>
           <OfflineBadge />
+        </div>
+        <button type="button" aria-haspopup="dialog" className="flex min-h-11 items-center"
+          onClick={()=>setSommelier(true)}>
+          <span className="flex items-center gap-1.5 rounded-full bg-wine-100 px-3 py-2 text-sm font-semibold text-wine-700 max-[360px]:px-2 max-[360px]:text-[13px] dark:bg-wine-900 dark:text-wine-200">
+            <Wine aria-hidden className="size-4 max-[390px]:hidden"/>Сомелье
+          </span>
+        </button>
+        <div className="ml-auto flex items-center gap-0.5">
           {HEADER_LINKS.map(({ to, icon: Icon, label }) => (
             <Link
               key={to}
@@ -248,6 +258,7 @@ export default function CellarScreen({ tab }) {
           ))}
         </div>
       </header>
+      {sommelier && <TasteProfileSheet open onClose={()=>setSommelier(false)} />}
 
       <TabBar counts={counts} />
 
