@@ -1,4 +1,4 @@
-import { acceptedScore, composition, styleOf } from './profileCore.js';
+import { acceptedScore, composition, styleOf, formatMean } from './profileCore.js';
 import { traitName } from './portrait.js';
 import { knownGrape } from './grapes.js';
 
@@ -6,6 +6,9 @@ const text = v => typeof v === 'string' ? v.trim().replace(/\s+/g,' ') : '';
 const norm = v => text(v).toLowerCase().replace(/ё/g,'е');
 const known = v => /\p{L}/u.test(text(v)) && !/^(?:неизвестн\S*|нет данных|не указан\S*|unknown|n\/a)$/iu.test(text(v));
 const same = (v,w) => known(v) && norm(v) === norm(w);
+// Родовое и частное название не дают двух независимых совпадений.
+const family = v => /^(лимон|лайм|цитрус(ы)?|грейпфрут|апельсин|мандарин|цедра)$/.test(norm(v)) ? 'цитрус' : norm(v);
+const distinct = values => [...new Set(values.map(family))];
 const vintage = w => !w.nvFlag && /^\d{4}$/.test(w.year) ? String(w.year) : '';
 const byDate = (a,b) => String(b.date || '').localeCompare(String(a.date || '')) ||
   String(b.createdAt || '').localeCompare(String(a.createdAt || '')) || String(b.id).localeCompare(String(a.id));
@@ -61,7 +64,8 @@ function row(t,w,estates,signals) {
   for (const v of Array.isArray(t.aromas) ? t.aromas : []) {
     if (known(v) && !aromaLabels.has(norm(v))) aromaLabels.set(norm(v),text(v).toLowerCase());
   }
-  return {t,w,year,aromas:[...aromaLabels.values()],style:styleOf(w),label:[name,year].filter(Boolean).join(' '),
+  return {t,w,year,aromas:[...aromaLabels.values()],families:distinct([...aromaLabels.values()]),
+    style:styleOf(w),label:[name,year].filter(Boolean).join(' '),
     grape:!blend && names.length === 1 ? knownGrape(names[0]) : null,
     estate:text(estate?.name) || text(w.wineryName),passport:estate?.id,signals:signals.get(t.id),
     aromaKeys:aromaLabels,country:known(w.country)?norm(w.country):'',region:known(w.region)?norm(w.region):'',
@@ -96,12 +100,13 @@ function compare(a,b) {
   if (!sameEstate && !region && !style) return null;
   const common = [];
   for (const [k,v] of a.aromaKeys) if (b.aromaKeys.has(k)) common.push(v);
-  const shared = common.slice(0,3).join(', ');
+  const facets = distinct(common);
+  const shared = facets.slice(0,3).map(k=>common.find(v=>family(v)===k)).join(', ');
   const signal = sharedReaction(a,b);
   const contrast = signal && signal[0].reaction !== signal[1].reaction;
   const tint = x.color === 'orange' && !x.sparkling && !x.fortified;
   const pair = (kind,rank,title,body,question) => ({
-    kind,rank,title,body,question,common,signal,rows:[a,b],key:JSON.stringify([a.t.id,b.t.id]),
+    kind,rank,title,body,question,common,facets,signal,rows:[a,b],key:JSON.stringify([a.t.id,b.t.id]),
   });
   if (sameEstate && same(x.name,y.name)) {
     if (!a.year || !b.year || a.year === b.year || !style) return null;
@@ -135,6 +140,11 @@ function compare(a,b) {
       'Цены за бутылку отличаются как минимум вдвое. Разница оценок в пределах 0,3 из 10.',
       'Какую бутылку ты бы выбрал ещё раз, если бы не видел цен?');
   }
+  if (high && !gap && abroad && x.sparkling && y.sparkling && x.color==='rose') {
+    return pair('rose',81,'Два розовых игристых с одной оценкой',
+      'Оба получили '+formatMean(a.t.totalScore)+' из 10. Попробуй вспомнить, чем каждое заслужило эту оценку.',
+      'Как различались свежесть, плотность и характер пузырьков? Сравни свои отметки на графике.');
+  }
   if (high && gap<=40 && abroad && (common.length || tint)) return pair('countries',80,
     tint ? 'Два оранжевых из разных стран' : 'Две страны, близкие оценки',
     'Оба вина получили от 8 баллов.'+(shared ? ' Общие ноты — '+shared+'.' : ''),
@@ -143,7 +153,7 @@ function compare(a,b) {
   if (signal) return pair('reaction',75,'В двух заметках есть общее',
     '«'+signal[0].label+'» — '+(signal[0].reaction==='like' ? 'эту черту ты похвалил дважды.' : 'эта черта дважды тебе помешала.'),
     'Какие ещё ощущения ты описал рядом? Два примера дают повод присмотреться к сочетанию.');
-  if (common.length >= 2 && (gap>=100 || common.length>=3)) return pair('aroma',60,
+  if (facets.length >= 2 && (gap>=100 || facets.length>=3)) return pair('aroma',gap>=150?76:60,
     gap>=150 ? 'Похожие ароматы, разные оценки' : 'Знакомые ароматы',
     'В двух записях совпали ноты — '+shared+'.',
     'Вспомни, какая нота звучала первой и что осталось после глотка. Где сочетание понравилось больше?');
@@ -152,7 +162,7 @@ function compare(a,b) {
 
 // Каждое вино представлено последней оценённой дегустацией. По одной
 // наиболее содержательной паре с более ранними винами, без зеркальных дублей.
-export function discoveries(tastings,wines,wineries=[],notes) {
+export function tastingRows(tastings,wines,wineries=[],notes) {
   const catalog = new Map(wines.map(w=>[w.id,w]));
   const estates = new Map(wineries.map(w=>[w.id,w]));
   const signals = reactions(notes);
@@ -163,14 +173,33 @@ export function discoveries(tastings,wines,wineries=[],notes) {
     seen.add(w.id);
     rows.push(row(t,w,estates,signals));
   }
-  const results = [];
+  return rows;
+}
+
+export function discoveries(...inputs) {
+  return compareRows(tastingRows(...inputs));
+}
+
+export function compareRows(rows) {
+  const counts = new Map(), used = new Set(), results = [];
+  for (const r of rows) for (const f of r.families) counts.set(f,(counts.get(f)||0)+1);
   for (let i=0;i<rows.length;i++) {
-    let best;
+    let best, priority = -Infinity;
     for (let j=i+1;j<rows.length;j++) {
       const p = compare(rows[i],rows[j]);
-      if (p && (!best || p.rank > best.rank || (p.rank === best.rank && p.common.length > best.common.length))) best = p;
+      if (!p) continue;
+      // Не повторяем одну и ту же подсказку про набор ароматов.
+      const signature = [...p.facets].sort().join('|');
+      if (p.kind==='aroma' && used.has(signature)) continue;
+      const rarity = p.facets.reduce((n,k)=>n+1/counts.get(k),0);
+      const weak = p.kind==='countries' && p.facets.length===1 && counts.get(signature)>=4;
+      const weight = p.rank + Math.min(3,rarity) + (p.signal ? 4 : 0) - (weak ? 12 : 0);
+      if (weight>priority) {best=p; priority=weight;}
     }
-    if (best) results.push(best);
+    if (best) {
+      if (best.kind==='aroma') used.add([...best.facets].sort().join('|'));
+      results.push(best);
+    }
   }
   // Сначала показываем свежий пример каждой темы, затем остальные сравнения.
   const themes = new Set(), featured = [], more = [];
@@ -189,21 +218,27 @@ export function memoryQuestions({rows}) {
   const pick = [...String(a.t.id)].reduce((n,c)=>n+c.charCodeAt(0),0)%2;
   for (const i of [pick,1-pick]) {
     const other = rows[1-i];
-    const note = rows[i].aromas.find(v=>!other.aromaKeys.has(norm(v)));
+    const note = rows[i].aromas.find(v=>!other.families.includes(family(v)));
     if (note && other.aromas.length) {
-      questions.push({prompt:'В какой из двух записей ты отметил аромат «'+note+'»?',correct:i});
+      questions.push({prompt:'В какой из двух записей ты отметил аромат «'+note+'»?',correct:i,
+        why:'Аромат «'+note+'» ты отметил только в записи «'+rows[i].label+'». В другой записи ты отметил '+other.aromas.slice(0,3).join(', ')+'.'});
       break;
     }
   }
   if (a.passport && b.passport && a.passport!==b.passport && known(a.estate) && known(b.estate) &&
       !same(a.estate,b.estate) && !a.w.geoAmbiguous && !b.w.geoAmbiguous) {
-    questions.push({prompt:'Какое вино в дневнике связано с хозяйством «'+rows[1-pick].estate+'»?',correct:1-pick});
+    questions.push({prompt:'Какое вино в дневнике связано с хозяйством «'+rows[1-pick].estate+'»?',correct:1-pick,
+      why:'По паспортам хозяйств '+a.label+' — '+a.estate+', '+b.label+' — '+b.estate+'.'});
   }
   if (a.region && b.region && a.region!==b.region && (a.country===b.country || pick===0)) {
-    questions.push({prompt:'У какого вина указан регион «'+rows[pick].w.region+'»?',correct:pick});
+    questions.push({prompt:'У какого вина указан регион «'+rows[pick].w.region+'»?',correct:pick,
+      why:'Запомни пару регионов. '+a.label+' — '+a.w.region+', '+b.label+' — '+b.w.region+'.'});
   } else if (a.country && b.country && a.country!==b.country) {
-    questions.push({prompt:'У какого вина указана страна «'+rows[pick].w.country+'»?',correct:pick});
+    questions.push({prompt:'У какого вина указана страна «'+rows[pick].w.country+'»?',correct:pick,
+      why:'В дневнике '+a.label+' — '+a.w.country+', '+b.label+' — '+b.w.country+'.'});
   }
-  if (a.t.totalScore !== b.t.totalScore) questions.push({prompt:'Какое вино ты оценил выше в этой паре?',correct:Number(b.t.totalScore>a.t.totalScore)});
+  if (formatMean(a.t.totalScore)!==formatMean(b.t.totalScore)) questions.push({
+    prompt:'Какое вино ты оценил выше в этой паре?',correct:Number(b.t.totalScore>a.t.totalScore),
+    why:'По последним оценкам '+a.label+' — '+formatMean(a.t.totalScore)+', '+b.label+' — '+formatMean(b.t.totalScore)+'. Разница — '+formatMean(Math.abs(b.t.totalScore-a.t.totalScore))+' из 10.'});
   return questions;
 }

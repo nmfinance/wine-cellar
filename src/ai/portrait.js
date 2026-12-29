@@ -15,7 +15,7 @@ const mean = values => values.reduce((a,b) => a+b,0)/values.length;
 // и не подменяем явные наблюдения для сопоставления вин и советов ИИ.
 const legacyDefault = 70;
 const valid = n => Number.isFinite(n) && n >= 0 && n <= 100;
-const oldForm = t => !Object.hasOwn(t,'changedFields') && t.scores && valid(t.finishLength) &&
+export const oldForm = t => !Object.hasOwn(t,'changedFields') && t.scores && valid(t.finishLength) &&
   valid(t.aromaIntensity) && ['acidity','tannins','body','sweetness','balance'].every(k=>valid(t.taste?.[k]));
 
 export function sensoryChart(tastings,wines,minScore=8,style='',notes) {
@@ -31,7 +31,7 @@ export function sensoryChart(tastings,wines,minScore=8,style='',notes) {
       const v = key === 'aromaIntensity' ? t[key] : t.taste?.[key];
       if (!valid(v)) continue;
       if (legacy.has(t)) {
-        if (v === legacyDefault) continue;
+        if (v === legacyDefault && !t.scaleReviews?.[key]?.confirmed) continue;
         recovered++;
       } else if (!Array.isArray(t.changedFields) || !t.changedFields.includes(key)) continue;
       if (!values.has(t.wineId)) values.set(t.wineId,[]);

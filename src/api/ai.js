@@ -8,6 +8,7 @@ import {
   buildPromptS4,
   buildNotePrompt,
   buildSommelierPrompt,
+  buildPairPrompt,
   buildPromptS5,
   buildPromptS6,
   buildPromptS7,
@@ -93,6 +94,9 @@ export const askNoteAnalysis = (documents, signal) =>
 
 export const askSommelier = (context, signal) =>
   askText('s4', buildSommelierPrompt(context), 45_000, signal);
+
+export const askPair = (context, signal) =>
+  askText('s4', buildPairPrompt(context), 45_000, signal);
 
 const hashBlobs = async (blobs) => {
   const buffers = await Promise.all(blobs.map((b) => b.arrayBuffer()));

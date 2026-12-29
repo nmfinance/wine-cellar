@@ -158,7 +158,7 @@ export default function TasteProfileSheet({ open, onClose, initialEvent }) {
             <Profile state={state}/>
           </section>
         </div>
-        {tab==='Открытия' && <Discoveries pairs={state.pairs} selected={selected}/>}
+        {tab==='Открытия' && <Discoveries state={state} selected={selected}/>}
         <div hidden={tab!=='История'}><TasteHistory state={state} initial={initialEvent}/></div>
       </>}
     </div>

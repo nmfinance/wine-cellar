@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, ChevronDown, ChevronRight, Lightbulb } from 'lucide-react';
-import { memoryQuestions } from '../ai/discoveries.js';
+import Study, { PairInsight } from './Study.jsx';
 import { sensoryChart } from '../ai/portrait.js';
 import { formatMean } from '../ai/profileCore.js';
 import { accent, muted, panel, rose, dateText } from './Portrait.jsx';
@@ -42,36 +42,12 @@ function PairChart({rows}) {
       <span className="text-sm font-semibold tabular-nums">{values[1]}</span>
     </div>)}
     <p className={muted}>Интенсивность из 100. Слева — первое вино, справа — второе.
-      {!!(a.legacyTotal || b.legacyTotal) && ' На графике есть старые анкеты. Их исходные 70 пропущены.'}</p>
+      {!!(a.legacyTotal || b.legacyTotal) && ' В старых анкетах пропущены неподтверждённые 70.'}</p>
   </section>;
 }
 
-function Quiz({rows,questions}) {
-  const [index,setIndex] = useState(0);
-  const [answer,setAnswer] = useState(null);
-  const question = questions[index];
-  return <details className="mt-2">
-    <summary className={'cursor-pointer py-3 text-sm font-semibold '+accent}>Проверить себя</summary>
-    <p className={muted}>Вопрос {index+1} из {questions.length}</p>
-    <p className="my-2 text-sm" aria-live="polite">{question.prompt}</p>
-    <div className="space-y-1.5">
-      {rows.map((r,i)=><button key={r.t.id} type="button" aria-pressed={i===answer}
-        onClick={()=>setAnswer(i)}
-        className="min-h-11 w-full rounded-xl border border-stone-200 px-3 py-2 text-left text-sm aria-pressed:border-current aria-pressed:text-wine-600 dark:border-stone-700 dark:aria-pressed:text-wine-200">
-        {r.label}
-      </button>)}
-    </div>
-    <p className="mt-2 text-sm font-medium" aria-live="polite">
-      {answer!==null && (answer===question.correct ? 'Верно! ' : 'По твоим записям — ')+rows[question.correct].label+'.'}
-    </p>
-    {answer!==null && index+1<questions.length && <button type="button" className={'min-h-11 text-sm font-semibold '+accent}
-      onClick={()=>{setIndex(index+1);setAnswer(null)}}>Ещё вопрос →</button>}
-  </details>;
-}
-
-function Comparison({pair}) {
+function Comparison({pair,notes}) {
   const {rows,signal,question,kind} = pair;
-  const quiz = memoryQuestions(pair);
   const passports = new Map(rows.filter(r=>r.passport).map(r=>[r.passport,r.estate]));
   return <>
     <p className="my-3 text-[15px] leading-relaxed">{pair.body}</p>
@@ -79,7 +55,7 @@ function Comparison({pair}) {
       {rows.map(({t,w,label,estate,style,price,grape},i)=><div key={t.id} className="min-w-0">
         <Link className="block min-h-11" to={'/tasting/'+t.id}>
           <span className="flex items-center gap-1.5">
-            <span className={dot(i)}/><strong className="text-xl tabular-nums">{formatMean(t.totalScore)}</strong>
+            <span className={dot(i)}/>{i?'Б':'А'}<strong className="text-xl tabular-nums">{formatMean(t.totalScore)}</strong>
             <ArrowUpRight aria-hidden className={'ml-auto size-4 '+accent}/>
           </span>
           <span className={'mt-1 block text-sm font-semibold '+accent}>{label}</span>
@@ -105,7 +81,7 @@ function Comparison({pair}) {
       <h4 className={'mb-1 font-semibold '+accent}>На что обратить внимание</h4>
       {question}
     </div>
-    {quiz.length>0 && <Quiz key={JSON.stringify(quiz)} rows={rows} questions={quiz}/>}
+    {notes && pair.cacheKey && <PairInsight key={pair.cacheKey} pair={pair} notes={notes}/>}
     {rows.some(r=>r.aromas.length>0) && <details>
       <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Ароматы из дневника</summary>
       {rows.map(({t,aromas},i)=><p key={t.id} className="mb-2 flex gap-2 text-sm">
@@ -119,9 +95,13 @@ function Comparison({pair}) {
   </>;
 }
 
-function Card({pair,primary}) {
+function Card({pair,primary,notes,onQuiz}) {
   const [open,setOpen] = useState(primary);
-  return <article className={panel}>
+  const ref = useRef(null);
+  useEffect(()=>{
+    if (primary) ref.current?.scrollIntoView({block:'start'});
+  },[primary]);
+  return <article className={panel} ref={ref}>
     <button className="w-full py-1 text-left" type="button" aria-expanded={open} onClick={()=>setOpen(!open)}>
       <span className={'flex items-center gap-2 text-[13px] font-medium '+accent}>
         {dateText(pair.rows[0].t.date)}
@@ -130,22 +110,26 @@ function Card({pair,primary}) {
       <span className="mt-1 block text-lg leading-tight font-semibold">{pair.title}</span>
       {!open && <span className={'mt-1 block '+muted}>{names(pair)}</span>}
     </button>
-    {open && <Comparison pair={pair}/>}
+    {onQuiz && <button className={'block min-h-11 text-sm font-semibold '+accent} onClick={onQuiz}>Проверить себя</button>}
+    {open && <Comparison pair={pair} notes={notes}/>}
   </article>;
 }
 
-export default function Discoveries({pairs,selected}) {
+export default function Discoveries({state,selected}) {
+  const {pairs,bank} = state;
   const [limit,setLimit] = useState(8);
   const first = pairs.find(p=>p.key===selected) || pairs[0];
-  if (!first) return <section className={panel}>
+  const list = first ? [first,...pairs.filter(p=>p!==first)] : [];
+  return <section aria-label="Сравнения вин" className="space-y-3">
+    <Study state={state}>{start=>!first ? <section className={panel}>
     <h3 className="font-semibold">Жду пару для сравнения</h3>
     <p className={'mt-1 '+muted}>Когда у двух разных вин с твоими оценками найдётся связь, я покажу её здесь. Например, два вина из одного хозяйства.</p>
-  </section>;
-  const list = [first,...pairs.filter(p=>p!==first)];
-  return <section aria-label="Сравнения вин" className="space-y-3">
+    </section> : <>
     <p className={muted}>Сравнений — {list.length}. Для каждого вина беру последнюю дегустацию с оценкой. Нажми на название, чтобы открыть запись.</p>
-    {list.slice(0,limit).map((pair,i)=><Card key={pair.key} pair={pair} primary={!i}/>)}
+    {list.slice(0,limit).map(pair=><Card key={pair.key} pair={pair} primary={pair.key===selected}
+      notes={state.data.notes} onQuiz={bank.some(q=>q.pair===pair.key) ? ()=>start(pair) : null}/>)}
     {list.length>limit && <button className={'min-h-11 w-full text-sm font-medium '+accent}
       onClick={()=>setLimit(n=>n+8)}>Показать ещё · {list.length-limit}</button>}
+    </>}</Study>
   </section>;
 }
