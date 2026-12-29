@@ -12,7 +12,7 @@ export const formatMean = score => score == null ? '—' : decimal.format(score)
 
 const mean = a => a.length ? a.reduce((sum,n) => sum + n, 0) / a.length : null;
 const scoreMean = rows => mean(rows.map(x => x.score).filter(Number.isFinite));
-const acceptedScore = t => Number.isFinite(t.totalScore) && t.totalScore >= 0 && t.totalScore <= 10 &&
+export const acceptedScore = t => Number.isFinite(t.totalScore) && t.totalScore >= 0 && t.totalScore <= 10 &&
   (!Array.isArray(t.changedFields) || t.changedFields.some(k => typeof k === 'string' && k.startsWith('score.')));
 export const repeatAnswers = { yes:'Да', unsure:'Не уверен', no:'Нет' };
 

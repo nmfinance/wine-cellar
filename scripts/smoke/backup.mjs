@@ -103,26 +103,34 @@ try {
   const review = {id:'test-review',wineId:page.url().split('/').pop(),totalScore:8,
     changedFields:['score.taste'],wouldRepeat:'yes',notesNow:'Нравится баланс'}
   const [{stamp}] = await prepareNotes([review])
-  review.tasteAnalysis = {stamp,signals:[{source:'now',trait:'balance',reaction:'like',start:0,length:review.notesNow.length}]}
-  await page.evaluate(async data => {
+  review.tasteAnalysis = {stamp,recordedAt:'2026-10-10T12:00:00Z',snapshot:[{key:'balance',n:1,like:1,dislike:0}],
+    signals:[{source:'now',trait:'balance',reaction:'like',start:0,length:review.notesNow.length}]}
+  const personal = [
+    {key:'tasteFeedback',value:{balance:{answer:'like',history:[{date:'2026-09-10',answer:'like'}]}}},
+    {key:'tasteLesson',value:{id:'balance',token:'test',title:'Пример',question:'Что изменилось?'}},
+    {key:'tasteConversation',version:'test',turns:[{question:'Что попробовать?',answer:'Ответ',date:'2026-09-11'}]},
+  ]
+  await page.evaluate(async ([data,personal]) => {
     const db = await new Promise(resolve => {
       const req = indexedDB.open('pogreb')
       req.onsuccess = () => resolve(req.result)
     })
     await new Promise((resolve,reject) => {
-      const tx = db.transaction('tastings','readwrite')
+      const tx = db.transaction(['tastings','meta'],'readwrite')
       tx.oncomplete = resolve
       tx.onabort = () => reject(tx.error)
       tx.objectStore('tastings').add(data)
+      for (const row of personal) tx.objectStore('meta').put(row)
     })
     db.close()
-  },review)
+  },[review,personal])
   await page.goto(base+'#/settings/backup')
   await button('Сделать бэкап сейчас').click()
   await page.getByText('Бэкап готов',{exact:true}).waitFor()
   const original = JSON.parse([...files.entries()].find(([key])=>key.endsWith('/db.json'))[1])
   assert.equal(original._backup.counts.wines,1)
   assert.deepEqual(original.tastings,[review])
+  for (const record of personal) assert.deepEqual(original.meta.find(row=>row.key===record.key),record)
   const read = () => page.evaluate(async () => {
     const db = await new Promise(resolve => {
       const req = indexedDB.open('pogreb')
@@ -142,6 +150,7 @@ try {
   const legacy = structuredClone(original)
   delete legacy._backup
   legacy.tastings = []
+  legacy.meta = legacy.meta.filter(row=>!personal.some(x=>x.key===row.key))
   legacy.wines[0].name = 'After'
   legacy.photos = [{id:'image1',wineId:legacy.wines[0].id,kind:'label',order:0}]
   const restore = async dump => {
@@ -214,10 +223,13 @@ try {
     const result = await read()
     assert.deepEqual(result.wines,dump.wines)
     assert.deepEqual(result.tastings,dump.tastings)
+    for (const record of personal) {
+      assert.deepEqual(result.meta.find(row=>row.key===record.key),dump===legacy ? undefined : record)
+    }
     assert.equal(result.meta.find(row=>row.key==='tasteNotesEnabled')?.value,false)
     assert.equal(result.photos.length,dump.photos.length)
     if (dump === legacy) assert.deepEqual(result.photos[0].blob,[...picture])
-    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip with reaction, note analysis and opt out OK')
+    console.log(dump === legacy ? 'Legacy with photo OK' : 'New format round trip with reactions, snapshots, chat, feedback, lesson and opt out OK')
   }
   // Repeat the phone case with 95 photos, three errors and one temporary outage.
   await page.evaluate(async bytes => {

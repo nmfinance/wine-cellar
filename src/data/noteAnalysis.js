@@ -2,7 +2,7 @@ import { liveQuery } from 'dexie';
 import { db } from '../db.js';
 import { askNoteAnalysis } from '../api/ai.js';
 import { notesEnabled, readTasteInputs } from '../ai/profile.js';
-import { noteFields, prepareNotes, parseSignals } from '../ai/tasteNotes.js';
+import { noteFields, prepareNotes, parseSignals, snapshotCounts, snapshotFor } from '../ai/tasteNotes.js';
 
 const minute = 60_000;
 const day = 1440 * minute;
@@ -37,7 +37,7 @@ async function reserve(docs) {
   });
 }
 
-async function commit(docs, response, signal) {
+async function commit(docs, response, signal, all) {
   await db.transaction('rw',db.tastings,db.meta,async () => {
     if (signal.aborted || !await notesEnabled()) return;
     const state = budget(await db.meta.get(budgetKey));
@@ -50,14 +50,24 @@ async function commit(docs, response, signal) {
       return;
     }
     if (state.failures) await db.meta.put({...state,failures:0,until:0});
+    const records = await db.tastings.bulkGet(all.map(doc=>doc.t.id));
+    const valid = all.filter((doc,i)=>unchanged(records[i],doc));
+    const updates = new Map();
     for (const [index,doc] of docs.entries()) {
-      if (!unchanged(await db.tastings.get(doc.t.id),doc)) continue;
+      if (!valid.includes(doc)) continue;
       const signals = response.ok ? parseSignals(response.data?.items,index,doc.fields) : null;
       const failures = (doc.saved?.failures || 0) + 1;
       const retryAt = Date.now() + [2,60,360,1440][Math.min(3,failures-1)] * minute;
-      const tasteAnalysis = signals ? {stamp:doc.stamp,signals} : {
+      const tasteAnalysis = signals ? {stamp:doc.stamp,signals,recordedAt:new Date().toISOString()} : {
         stamp:doc.stamp,failures,retryAt,...(doc.previous && {previous:doc.previous}),
       };
+      updates.set(doc,tasteAnalysis);
+    }
+    // Снимок для всей успешно разобранной группы, включая новые ответы и без
+    // удалённых или отредактированных во время запроса исходных данных.
+    const counts = snapshotCounts(valid.map(d=>updates.has(d) ? {...d,saved:updates.get(d)} : d));
+    for (const [doc,tasteAnalysis] of updates) {
+      if (tasteAnalysis.signals) tasteAnalysis.snapshot = snapshotFor({...doc,saved:tasteAnalysis},counts);
       await db.tastings.update(doc.t.id,{tasteAnalysis});
     }
   });
@@ -91,7 +101,7 @@ async function processBatch() {
   request = new AbortController();
   try {
     const result = await askNoteAnalysis(docs,request.signal);
-    await commit(docs,result,request.signal);
+    await commit(docs,result,request.signal,all);
   } finally { request = null; }
   return 1500;
 }

@@ -39,10 +39,15 @@ export async function addTasting(wineId, data, glass = null) {
     updatedAt: ts,
   };
   tasting.totalScore = data.totalScore ?? totalOf(tasting.scores);
-  const wine = await db.transaction('rw', db.wines, db.tastings, db.photos, async () => {
+  const wine = await db.transaction('rw', db.wines, db.tastings, db.photos, db.meta, async () => {
     const current = await db.wines.get(wineId);
     if (!current) throw new Error('missing wine');
     await db.tastings.add(tasting);
+    // Завершение задания и сохранение ответа не могут разойтись при нехватке места.
+    const task = tasting.aiQuestions?.find(q => q?.lessonToken && q.answer?.trim());
+    if (task && (await db.meta.get('tasteLesson'))?.value?.token === task.lessonToken) {
+      await db.meta.delete('tasteLesson');
+    }
     if (glass) await db.photos.add({
       id: crypto.randomUUID(), wineId, tastingId: tasting.id, blob: glass,
       kind: 'glass', order: 99, createdAt: ts,

@@ -161,6 +161,23 @@ export function evidence(doc) {
 }
 
 const tiers = ['Предположение','Наблюдение','Устойчивое предпочтение'];
+const signalKey = signal => signal.grape ? 'grape|' + signal.grape.toLowerCase() : signal.trait;
+
+// Состояние признаков в момент завершения разбора. Не копируем текст и названия вин.
+export function snapshotCounts(documents) {
+  const groups = new Map();
+  for (const doc of documents) {
+    for (const signal of evidence(doc)) {
+      collect(groups,signalKey(signal),signal,{id:doc.t.wineId},doc.t,null);
+    }
+  }
+  return new Map(ranked([...groups.values()]).map(({key,n,like,dislike})=>[key,{key,n,like,dislike}]));
+}
+
+export function snapshotFor(doc,counts) {
+  const keys = new Set(evidence(doc).map(signalKey));
+  return [...keys].map(key=>counts.get(key)).filter(Boolean);
+}
 
 function collect(groups, key, signal, wine, t, style) {
   const { trait,grape,reaction } = signal;
@@ -171,7 +188,7 @@ function collect(groups, key, signal, wine, t, style) {
   const group = groups.get(key);
   group.styles.add(wine.style);
   group[reaction].add(wine.id);
-  group.examples.push({...signal, tastingId:t.id, name:wine.name, date:t.date, style:wine.style});
+  group.examples.push({...signal, tastingId:t.id, wineId:wine.id, name:wine.name, date:t.date, style:wine.style});
 }
 
 function ranked(groups) {
@@ -188,7 +205,7 @@ function ranked(groups) {
 
 // У каждого вина один голос в своей группе и один в независимом общем подсчёте.
 // Прямое высказывание о сорте не относится к стилю конкретной бутылки.
-export function noteSummary(docs, styles) {
+export function noteSummary(docs, styles, feedback) {
   const wines = new Map(styles.flatMap(g => g.examples.map(w => [w.id,{...w,style:g.style}])));
   const byStyle = new Map(), overall = new Map();
   let total = 0, done = 0, deferred = 0, updating = 0;
@@ -204,24 +221,33 @@ export function noteSummary(docs, styles) {
       updating++;
     }
     for (const signal of evidence(doc)) {
-      const key = signal.grape ? 'grape|' + signal.grape.toLowerCase() : signal.trait;
+      const key = signalKey(signal);
       collect(overall,key,signal,wine,t,null);
       if (!signal.grape) collect(byStyle,wine.style+'|'+key,signal,wine,t,wine.style);
     }
   }
   const patterns = ranked([...byStyle.values()]);
-  const general = ranked([...overall.values()].filter(g => g.styles.size >= 2 || g.grape));
-  return {total,done,deferred,updating,patterns,general};
+  const all = ranked([...overall.values()]);
+  const general = all.filter(g => g.styles.length >= 2 || g.grape);
+  for (const group of [...all,...patterns]) {
+    const answer = feedback?.[group.grape ? group.key : group.trait]?.answer;
+    if (['like','dislike','skip'].includes(answer)) group.answer = answer;
+  }
+  return {total,done,deferred,updating,patterns,general,all};
 }
 
 // Одиночный прямой ответ о сорте передаём как слова автора, не как закономерность.
 // За пределы устройства уходят только названия из словаря. Цитаты остаются локально.
 export function noteAdvice(notes, style, grapes = []) {
   if (!notes) return '';
-  const global = notes.general.filter(g => !g.mixed && (!g.grape ||
-    (knownGrape(g.grape) && (!style || grapes.includes(g.grape)))));
-  const local = notes.patterns.filter(g => g.n >= 2 && !g.mixed && (!style || style === g.style));
+  const applies = g => !g.grape || (knownGrape(g.grape) && (!style || grapes.includes(g.grape)));
+  const confirmed = (notes.all || []).filter(g => g.answer && g.answer !== 'skip' && applies(g));
+  const global = notes.general.filter(g => !g.answer && !g.mixed && applies(g));
+  const local = notes.patterns.filter(g => !g.answer && g.n >= 2 && !g.mixed && (!style || style === g.style));
   const lines = [];
+  for (const g of confirmed) {
+    lines.push('Пользователь уточнил лично · ' + (g.answer === 'like' ? 'нравится' : 'не нравится') + ' · ' + g.label);
+  }
   for (const g of global.slice(0,8)) {
     const scope = g.grape ? 'Прямая оценка сорта' : 'В разных стилях';
     lines.push([scope,g.like ? 'нравится' : 'не нравится',g.label,'разных вин — ' + g.n,g.tier].join(' · '));

@@ -15,20 +15,20 @@ export const notesEnabled = async () => (await db.meta.get('tasteNotesEnabled'))
 
 export function readTasteInputs() {
   return db.transaction('r', db.wines, db.tastings, db.meta, async () => {
-    const [threshold,tastings,wines,enabled,noteBudget] = await Promise.all([
+    const [threshold,tastings,wines,enabled,noteBudget,feedback] = await Promise.all([
       getPersonalThreshold(), db.tastings.toArray(), db.wines.toArray(), notesEnabled(),
-      db.meta.get('tasteNotesWindow'),
+      db.meta.get('tasteNotesWindow'), db.meta.get('tasteFeedback'),
     ]);
-    return {threshold,tastings,wines,enabled,noteBudget};
+    return {threshold,tastings,wines,enabled,noteBudget,feedback:feedback?.value};
   });
 }
 
 // Вычисления с Web Crypto идут после транзакции IndexedDB.
 // При редактировании старый разбор исчезает сразу, до ответа на новый запрос.
 export async function readProfile(inputs) {
-  const {threshold,tastings,wines,enabled,noteBudget} = inputs ?? await readTasteInputs();
+  const {threshold,tastings,wines,enabled,noteBudget,feedback} = inputs ?? await readTasteInputs();
   const data = computeTasteProfileData(tastings,wines);
-  if (enabled) data.notes = noteSummary(await prepareNotes(tastings),data.styles);
+  if (enabled) data.notes = noteSummary(await prepareNotes(tastings),data.styles,feedback);
   return { data, threshold, personal:data.ratedCount >= threshold, enabled, noteBudget };
 }
 

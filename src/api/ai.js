@@ -7,6 +7,7 @@ import {
   buildPromptS3,
   buildPromptS4,
   buildNotePrompt,
+  buildSommelierPrompt,
   buildPromptS5,
   buildPromptS6,
   buildPromptS7,
@@ -89,6 +90,9 @@ export const askScoreOpinion = (wine, tasting) => askText('s4', buildPromptS4(wi
 // S4b, отдельно от мнения о балле. Модель видит только заполненные записи.
 export const askNoteAnalysis = (documents, signal) =>
   askText('s4', buildNotePrompt(documents), 60_000, signal);
+
+export const askSommelier = (context, signal) =>
+  askText('s4', buildSommelierPrompt(context), 45_000, signal);
 
 const hashBlobs = async (blobs) => {
   const buffers = await Promise.all(blobs.map((b) => b.arrayBuffer()));

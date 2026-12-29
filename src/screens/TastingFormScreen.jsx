@@ -5,6 +5,7 @@ import { Camera, Copy, X } from 'lucide-react';
 import { db } from '../db.js';
 import { addTasting, totalOf, scoreText, buildGrapeExperience, fireScoreOpinion } from '../data/tastings.js';
 import { askTastingQuestions } from '../api/ai.js';
+import { matchesLesson } from '../ai/lessons.js';
 import { drinkBottle } from '../data/wines.js';
 import { AROMA_SETS, addCustomAromas, getCustomAromas } from '../data/aromas.js';
 import { compressImage } from '../utils/image.js';
@@ -177,6 +178,11 @@ export default function TastingFormScreen() {
   const [writeOff, setWriteOff] = useState(null); // {tasting, quantity} — диалог списания
   // S3: 'loading' | 'none' | [{question, answer}] — AI-сбой не мешает опроснику
   const [aiQ, setAiQ] = useState('loading');
+  const active = useLiveQuery(() => db.meta.get('tasteLesson'));
+  const lesson = matchesLesson(active?.value,wine) ? active.value : null;
+  const reference = useLiveQuery(() => lesson?.reference ? db.wines.get(lesson.reference) : null,[lesson?.reference]);
+  const [response,setResponse] = useState({token:null,text:''});
+  const answer = lesson && lesson.token === response.token ? response.text : '';
   const fileRef = useRef(null);
 
   const color = wine?.color ?? 'red';
@@ -271,9 +277,10 @@ export default function TastingFormScreen() {
         notesNow: notesNow.trim() || null,
         aerationNotes: null,
         aerationPending,
-        aiQuestions: Array.isArray(aiQ)
-          ? aiQ.map((q) => ({ question: q.question, answer: q.answer.trim() || null }))
-          : [],
+        aiQuestions: [
+          ...(answer.trim() ? [{lesson:lesson.id,lessonToken:lesson.token,question:lesson.question,answer:answer.trim()}] : []),
+          ...(Array.isArray(aiQ) ? aiQ.map((q) => ({ question:q.question, answer:q.answer.trim() || null })) : []),
+        ],
         aiOpinion: null,
         scores,
         changedFields,
@@ -513,6 +520,14 @@ export default function TastingFormScreen() {
         </Section>
 
         {/* Вопросы от AI (между Носом и Вкусом) */}
+        {lesson && <Section title="Задание сомелье">
+          <p className="font-medium">{lesson.title}</p>
+          {reference && <p className="text-sm">Для сравнения · {reference.name}</p>}
+          <p className="my-2 text-sm">{lesson.question}</p>
+          <VoiceInput rows={2} placeholder="Ответить или оставить на следующий раз" value={answer}
+            onChange={text=>{setResponse({token:lesson.token,text});touch(2);}} />
+          <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">Ответ сохранится вместе с дегустацией. Без ответа задание останется на потом.</p>
+        </Section>}
         {aiQ === 'loading' && (
           <div className="mx-4 rounded-xl bg-white p-3 dark:bg-stone-900">
             <p className="animate-pulse text-[13px] text-stone-400 dark:text-stone-500">

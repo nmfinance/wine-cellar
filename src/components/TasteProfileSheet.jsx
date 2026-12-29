@@ -1,10 +1,13 @@
+import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link } from 'react-router-dom';
 import { ChevronRight, X } from 'lucide-react';
-import { readProfile } from '../ai/profile.js';
+import { readPortrait } from '../data/portrait.js';
 import { formatMean, formatTasteProfile, groupTitle, repeatAnswers } from '../ai/profileCore.js';
 import { pluralize } from '../utils/plural.js';
-import BottomSheet from './BottomSheet.jsx';
+import { Portrait, TasteChart } from './Portrait.jsx';
+import TasteHistory from './TasteHistory.jsx';
+import { Lesson, Conversation } from './Sommelier.jsx';
 import TasteNotes from './TasteNotes.jsx';
 
 const muted = 'text-[13px] leading-relaxed text-stone-600 dark:text-stone-400';
@@ -104,15 +107,51 @@ function Profile({ state }) {
   </>;
 }
 
-export default function TasteProfileSheet({ open, onClose }) {
-  const state = useLiveQuery(() => open ? readProfile() : null, [open]);
-  return <BottomSheet open={open} onClose={onClose}>
-    <div className="flex items-center justify-between px-4">
-      <h2 className="text-lg font-semibold">Мой вкус</h2>
-      <button className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={onClose}><X className="size-5" /></button>
+// Диалог поверх текущего экрана сохраняет уже выбранные фото винной карты.
+export default function TasteProfileSheet({ open, onClose, initialEvent }) {
+  const state = useLiveQuery(() => open ? readPortrait() : null, [open]);
+  const [past,setPast] = useState(!!initialEvent);
+  const dialog = useRef(null);
+  const body = useRef(null);
+  useEffect(()=>{
+    if (!open) return;
+    const node = dialog.current;
+    const before = document.body.style.overflow;
+    node.showModal();
+    document.body.style.overflow = 'hidden';
+    return ()=>{node.close();document.body.style.overflow = before;};
+  },[open]);
+  if (!open) return null;
+  const n = state?.data.tastingsCount;
+  return <dialog ref={dialog} onCancel={onClose} aria-label="Мой вкус"
+    className="fixed inset-0 mx-auto h-dvh max-h-dvh w-full max-w-[480px] bg-stone-50 text-stone-900 backdrop:bg-black/40 open:flex open:flex-col dark:bg-stone-950 dark:text-stone-100">
+    <header className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-semibold tracking-tight">Мой вкус</h2>
+        <button className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={onClose}><X className="size-5" /></button>
+      </div>
+      {state && <p className={muted}>{n} {pluralize(n,'дегустация','дегустации','дегустаций')}
+        {state.enabled ? ' · '+state.data.notes.total+' с заметками или ответами' : ' · анализ записей выключен'}</p>}
+      <div className="mt-3 flex rounded-xl bg-stone-200/75 p-1 dark:bg-stone-800" role="group" aria-label="Раздел профиля">
+        {['Портрет','История'].map((label,i)=><button type="button" key={label} aria-pressed={past===!!i}
+          className="min-h-11 flex-1 rounded-lg text-sm font-medium aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-wine-600 aria-pressed:shadow-sm dark:aria-pressed:bg-stone-900 dark:aria-pressed:text-wine-200"
+          onClick={()=>{setPast(!!i);body.current.scrollTop=0;}}>{label}</button>)}
+      </div>
+    </header>
+    <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(24px,env(safe-area-inset-bottom))] wrap-anywhere">
+      {!state ? <p role="status">Собираю портрет…</p> : <>
+        <div hidden={past} className="space-y-4">
+          <Portrait state={state}/>
+          {state.enabled && <Conversation state={state}/>}
+          <Lesson state={state}/>
+          <TasteChart state={state}/>
+          <section className="rounded-2xl bg-white p-4 dark:bg-stone-900">
+            <h3 className="mb-3 font-semibold">Подробный разбор</h3>
+            <Profile state={state}/>
+          </section>
+        </div>
+        <div hidden={!past}><TasteHistory state={state} initial={initialEvent}/></div>
+      </>}
     </div>
-    <div className="max-h-[70dvh] touch-pan-y overflow-y-auto overscroll-contain px-4 pt-2 pb-6">
-      {open && state && <Profile state={state} />}
-    </div>
-  </BottomSheet>;
+  </dialog>;
 }

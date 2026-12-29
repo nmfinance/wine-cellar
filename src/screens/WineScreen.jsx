@@ -1,4 +1,6 @@
 import RepeatQuestion from '../components/RepeatQuestion.jsx';
+import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { TasteUpdate } from '../components/TasteHistory.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -348,6 +350,7 @@ export default function WineScreen() {
   const location = useLocation();
   const fromMap = useRef(location.state?.fromMap).current;
   const [savedTasting, setSavedTasting] = useState(location.state?.savedTasting);
+  const [tasteEvent,setTasteEvent] = useState(null);
   const [toast, setToast] = useState(null);
   // баннер свежего скана: 'history' | 'cellar' | 'wishlist' | null; гаснет при уходе
   const [scanBanner, setScanBanner] = useState(null);
@@ -550,6 +553,8 @@ export default function WineScreen() {
 
       {savedTasting && <RepeatQuestion tasting={tastings?.find(t => t.id === savedTasting)}
         onDismiss={() => setSavedTasting(null)} />}
+      {savedTasting && <TasteUpdate id={savedTasting} onOpen={setTasteEvent}/>}
+      {tasteEvent && <TasteProfileSheet open initialEvent={tasteEvent} onClose={()=>setTasteEvent(null)}/>}
 
       {/* Баннер свежего скана */}
       {scanBanner && (

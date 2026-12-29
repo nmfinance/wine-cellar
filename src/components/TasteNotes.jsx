@@ -14,10 +14,11 @@ function Observation({ group }) {
       <span className="font-semibold">{label}</span>
       <span className={'mt-1 block ' + muted}>{style || (grape ? 'Прямой ответ о сорте' : 'В разных стилях')}</span>
       <span className="mt-1 block">{mixed ? 'Реакции различались' : grape ? (like ? 'Нравится' : 'Не нравится') : (like ? 'Понравилось' : 'Мешало')} · {count(n)}</span>
-      {tier && <span className={'mt-1 block text-[13px] ' + accent}>{tier}{grape && ' для подбора вина'}</span>}
+      {group.answer ? <span className={'mt-1 block text-[13px] ' + accent}>{group.answer === 'skip' ? 'Исключено из советов' : 'Ты уточнил · ' + (group.answer === 'like' ? 'нравится' : 'не нравится')}</span> :
+        tier && <span className={'mt-1 block text-[13px] ' + accent}>{tier}{grape && ' для подбора вина'}</span>}
     </summary>
     {!style && !grape && <p className={'pb-2 ' + muted}>{styles.join(' / ')}</p>}
-    {mixed && <p className={'pb-2 ' + muted}>Впечатления расходятся. Сомелье пока не использует этот вывод для рекомендаций.</p>}
+    {mixed && !group.answer && <p className={'pb-2 ' + muted}>Впечатления расходятся. Сомелье пока не использует этот вывод для рекомендаций.</p>}
     {examples.map((x,i) => <Link key={i} to={'/tasting/' + x.tastingId}
       className="block border-t border-stone-200 py-3 wrap-anywhere dark:border-stone-700">
       <span className={'block font-medium ' + accent}>{x.name} →</span>

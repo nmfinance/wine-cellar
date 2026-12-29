@@ -303,6 +303,7 @@ export default function TastingScreen() {
           <div className="space-y-2.5">
             {tasting.aiQuestions.map((q, i) => (
               <div key={i}>
+                {q.lesson && <p className="text-sm font-medium text-wine-600 dark:text-wine-400">Задание сомелье</p>}
                 <p className="text-[13px] text-stone-500 dark:text-stone-400">{q.question}</p>
                 <p className={`mt-0.5 text-sm ${q.answer ? 'text-stone-700 dark:text-stone-300' : 'text-stone-400 italic dark:text-stone-500'}`}>
                   {q.answer ?? 'без ответа'}
