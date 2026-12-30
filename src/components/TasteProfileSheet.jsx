@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronRight, X } from 'lucide-react';
 import { readSommelier } from '../data/portrait.js';
 import Discoveries, { DiscoveryPreview } from './Discoveries.jsx';
@@ -16,7 +16,7 @@ const heading = 'mt-5 mb-2 text-sm font-semibold';
 const wineCount = n => n + ' ' + pluralize(n,'вино','вина','вин');
 
 function Examples({ items }) {
-  return items.map(x => <Link key={x.id} to={'/wine/' + x.id}
+  return items.map(x => <Link key={x.id} replace={false} to={'/wine/' + x.id}
     className="flex min-h-11 items-center gap-2 border-t border-stone-200 py-2 text-sm dark:border-stone-800">
     <span className="min-w-0 flex-1 wrap-anywhere">{[x.name,x.year].filter(Boolean).join(' ')}
       {x.repeat && <small className="block text-stone-500 dark:text-stone-400">Взял бы ещё раз? {repeatAnswers[x.repeat]}</small>}
@@ -109,33 +109,72 @@ function Profile({ state }) {
 }
 
 // Диалог поверх текущего экрана сохраняет уже выбранные фото винной карты.
-export default function TasteProfileSheet({ open, onClose, initialEvent }) {
-  const state = useLiveQuery(() => open ? readSommelier() : null, [open]);
+export default function TasteProfileSheet({ visible, initialEvent, step }) {
+  const state = useLiveQuery(readSommelier, []);
+  const navigate = useNavigate();
+  const location = useLocation();
   const [tab,setTab] = useState(initialEvent?.pair ? 'Открытия' : initialEvent ? 'История' : 'Портрет');
   const [selected,setSelected] = useState(initialEvent?.pair);
+  const [initialPair,setInitialPair] = useState(initialEvent?.pair);
   const dialog = useRef(null);
   const body = useRef(null);
+  const position = useRef({ top: 0 });
+  const depth = Number(!!step.pair) + Number(!!step.quiz);
+  const back = () => navigate(-1);
+  const close = () => navigate(-1-depth);
+  function openPair(pair) {
+    if (initialPair) {
+      setInitialPair(null);
+      if (initialPair === pair) return;
+    }
+    if (step.pair === pair) return back();
+    navigate(location, { state: { ...step, pair }, replace: !!step.pair });
+  }
+  function startQuiz() {
+    position.current.beforeQuiz = body.current.scrollTop;
+    navigate(location, { state: { ...step, quiz: true } });
+  }
+  useLayoutEffect(() => {
+    if (!step.quiz && position.current.beforeQuiz != null) {
+      body.current.scrollTop = position.current.beforeQuiz;
+      delete position.current.beforeQuiz;
+    }
+  }, [step.quiz]);
   function show(label,key) {
-    if (key) setSelected(key);
+    if (key) {
+      setSelected(key);
+      openPair(key);
+    } else if (label !== tab) {
+      setInitialPair(null);
+      delete position.current.beforeQuiz;
+      if (depth) navigate(-depth);
+    }
     setTab(label);
     body.current.scrollTop=0;
   }
-  useEffect(()=>{
-    if (!open) return;
+  useLayoutEffect(()=>{
+    if (!visible) return;
     const node = dialog.current;
+    const scroller = body.current;
     const before = document.body.style.overflow;
     node.showModal();
+    position.current.focus?.focus({preventScroll:true});
+    scroller.scrollTop = position.current.top;
     document.body.style.overflow = 'hidden';
-    return ()=>{node.close();document.body.style.overflow = before;};
-  },[open]);
-  if (!open) return null;
+    return ()=>{
+      position.current.top = scroller.scrollTop;
+      position.current.focus = document.activeElement;
+      node.close();
+      document.body.style.overflow = before;
+    };
+  },[visible]);
   const n = state?.data.tastingsCount;
-  return <dialog ref={dialog} onCancel={onClose} aria-label="Мой вкус"
+  return <dialog ref={dialog} onCancel={e=>{e.preventDefault();back();}} aria-label="Мой вкус"
     className="fixed inset-0 mx-auto h-dvh max-h-dvh w-full max-w-[480px] bg-stone-50 text-stone-900 backdrop:bg-black/40 open:flex open:flex-col dark:bg-stone-950 dark:text-stone-100">
     <header className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3">
       <div className="flex items-center justify-between">
         <h2 className="text-2xl font-semibold tracking-tight">Мой вкус</h2>
-        <button className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={onClose}><X className="size-5" /></button>
+        <button className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={close}><X className="size-5" /></button>
       </div>
       {state && <p className={muted}>{n} {pluralize(n,'дегустация','дегустации','дегустаций')}
         {state.enabled ? ' · '+state.data.notes.total+' с заметками или ответами' : ' · анализ записей выключен'}</p>}
@@ -158,7 +197,9 @@ export default function TasteProfileSheet({ open, onClose, initialEvent }) {
             <Profile state={state}/>
           </section>
         </div>
-        {tab==='Открытия' && <Discoveries state={state} selected={selected}/>}
+        {tab==='Открытия' && <Discoveries state={state} selected={selected}
+          expanded={step.pair ?? initialPair} onPair={openPair}
+          quiz={step.quiz} startQuiz={startQuiz} exitQuiz={back}/>}
         <div hidden={tab!=='История'}><TasteHistory state={state} initial={initialEvent}/></div>
       </>}
     </div>

@@ -1,5 +1,5 @@
 import RepeatQuestion from '../components/RepeatQuestion.jsx';
-import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { useOpenSommelier } from '../components/SommelierNavigation.jsx';
 import { TasteUpdate } from '../components/TasteHistory.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -351,7 +351,7 @@ export default function WineScreen() {
   const fromMap = useRef(location.state?.fromMap).current;
   const [savedTasting] = useState(location.state?.savedTasting);
   const [repeatDismissed,setRepeatDismissed] = useState(false);
-  const [tasteEvent,setTasteEvent] = useState(null);
+  const openSommelier = useOpenSommelier();
   const [toast, setToast] = useState(null);
   // баннер свежего скана: 'history' | 'cellar' | 'wishlist' | null; гаснет при уходе
   const [scanBanner, setScanBanner] = useState(null);
@@ -554,8 +554,7 @@ export default function WineScreen() {
 
       {savedTasting && !repeatDismissed && <RepeatQuestion tasting={tastings?.find(t => t.id === savedTasting)}
         onDismiss={() => setRepeatDismissed(true)} />}
-      {savedTasting && <TasteUpdate id={savedTasting} onOpen={setTasteEvent}/>}
-      {tasteEvent && <TasteProfileSheet open initialEvent={tasteEvent} onClose={()=>setTasteEvent(null)}/>}
+      {savedTasting && <TasteUpdate id={savedTasting} onOpen={openSommelier}/>}
 
       {/* Баннер свежего скана */}
       {scanBanner && (

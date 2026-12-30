@@ -29,7 +29,7 @@ export function Lesson({state}) {
       {active ? 'Твоё задание' : 'Задание сомелье'}</h3>
     <p className="mt-2 font-semibold">{task.title}</p>
     {task.why && <p className={'mt-1 '+muted}>{task.why}</p>}
-    {ref && <Link className={'block py-2 text-sm '+accent} to={'/wine/'+ref.id}>Для сравнения · {ref.name} →</Link>}
+    {ref && <Link replace={false} className={'block py-2 text-sm '+accent} to={'/wine/'+ref.id}>Для сравнения · {ref.name} →</Link>}
     <p className="my-2 text-sm leading-relaxed">{task.question}</p>
     <p className={muted}>{active ? 'Ждёт в форме дегустации' : 'Появится в форме дегустации'} · {task.style || 'любое вино'}{task.reference && ' · другая бутылка'}.</p>
     <div className="mt-2 flex flex-wrap items-center gap-3">

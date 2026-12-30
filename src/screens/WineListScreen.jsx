@@ -8,7 +8,7 @@ import { analyzeWineList } from '../api/ai.js';
 import { readProfile } from '../ai/profile.js';
 import { pluralize } from '../utils/plural.js';
 import { usePageTitle } from '../utils/title.js';
-import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { useOpenSommelier } from '../components/SommelierNavigation.jsx';
 
 const SCAN_STATUSES = ['Читаю карту…', 'Советуюсь с сомелье…', 'Подбираю рекомендации…'];
 
@@ -41,7 +41,7 @@ export default function WineListScreen() {
   );
 
   // P19: путь к персональному сомелье-режиму
-  const [profileOpen, setProfileOpen] = useState(false);
+  const openSommelier = useOpenSommelier();
   const sommelier = useLiveQuery(readProfile);
 
   const onFile = async (e) => {
@@ -152,7 +152,7 @@ export default function WineListScreen() {
         <div className="mt-2 space-y-2 px-4">
           {sommelier && (
             <button
-              onClick={() => setProfileOpen(true)}
+              onClick={() => openSommelier()}
               className="block w-full rounded-xl bg-white p-3 text-left dark:bg-stone-900"
             >
               {sommelier.personal ? (
@@ -270,7 +270,6 @@ export default function WineListScreen() {
         </div>
       )}
 
-      {profileOpen && <TasteProfileSheet open onClose={() => setProfileOpen(false)} />}
     </div>
   );
 }

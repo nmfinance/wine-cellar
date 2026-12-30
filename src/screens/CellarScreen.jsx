@@ -17,7 +17,7 @@ import FilterSheet from '../components/FilterSheet.jsx';
 import OfflineBadge from '../components/OfflineBadge.jsx';
 import SearchBar from '../components/SearchBar.jsx';
 import TabBar from '../components/TabBar.jsx';
-import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { useOpenSommelier } from '../components/SommelierNavigation.jsx';
 import Toast from '../components/Toast.jsx';
 import WineCard from '../components/WineCard.jsx';
 import WineRow from '../components/WineRow.jsx';
@@ -95,7 +95,7 @@ export default function CellarScreen({ tab }) {
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState(emptyFilters);
   const [addSheetOpen, setAddSheetOpen] = useState(false);
-  const [sommelier,setSommelier] = useState(false);
+  const openSommelier = useOpenSommelier();
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [historyReason, setHistoryReason] = useState('all');
   const [toast, setToast] = useState(null);
@@ -240,7 +240,7 @@ export default function CellarScreen({ tab }) {
           <OfflineBadge />
         </div>
         <button type="button" aria-haspopup="dialog" className="flex min-h-11 items-center"
-          onClick={()=>setSommelier(true)}>
+          onClick={()=>openSommelier()}>
           <span className="flex items-center gap-1.5 rounded-full bg-wine-100 px-3 py-2 text-sm font-semibold text-wine-700 max-[360px]:px-2 max-[360px]:text-[13px] dark:bg-wine-900 dark:text-wine-200">
             <Wine aria-hidden className="size-4 max-[390px]:hidden"/>Сомелье
           </span>
@@ -258,7 +258,6 @@ export default function CellarScreen({ tab }) {
           ))}
         </div>
       </header>
-      {sommelier && <TasteProfileSheet open onClose={()=>setSommelier(false)} />}
 
       <TabBar counts={counts} />
 

@@ -1,5 +1,4 @@
-import { useState } from 'react';
-import TasteProfileSheet from '../components/TasteProfileSheet.jsx';
+import { useOpenSommelier } from '../components/SommelierNavigation.jsx';
 import { comparablePrices, computeTasteProfileData, formatMean } from '../ai/profileCore.js';
 import { useNavigate } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
@@ -38,7 +37,7 @@ function Block({ title, children }) {
 export default function StatsScreen() {
   const navigate = useNavigate();
   usePageTitle('Статистика');
-  const [profileOpen, setProfileOpen] = useState(false);
+  const openSommelier = useOpenSommelier();
   // DEV-хук проверки ErrorBoundary: window.__crashTest = true → краш экрана
   if (import.meta.env.DEV && window.__crashTest) throw new Error('Тестовый краш (P21)');
 
@@ -94,11 +93,10 @@ export default function StatsScreen() {
       </button>
       <h1 className="text-xl font-semibold">Статистика</h1>
 
-      <button onClick={() => setProfileOpen(true)}
+      <button onClick={() => openSommelier()}
         className="mt-4 flex min-h-12 w-full items-center justify-between rounded-xl bg-white px-4 text-sm font-semibold text-wine-600 dark:bg-stone-900 dark:text-wine-400">
         Мой вкус <span aria-hidden>→</span>
       </button>
-      {profileOpen && <TasteProfileSheet open onClose={() => setProfileOpen(false)} />}
 
       {/* Метрики 2×2 */}
       <div className="mt-4 grid grid-cols-2 gap-2.5">

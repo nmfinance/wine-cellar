@@ -182,19 +182,20 @@ function Round({session,exit,start}) {
   </section>;
 }
 
-export default function Study({state,children}) {
+export default function Study({state,children,quiz,startQuiz,exitQuiz}) {
   const log = useLiveQuery(quizLog,[]);
   const {bank,stories,checks} = state;
   const [round,setRound] = useState(null);
   const {fresh,wrong,passed} = progressFor(bank,log);
   function start(questions) {
     setRound({id:crypto.randomUUID(),session:questions.map(q=>({q,order:shuffled([0,1])}))});
+    if (!quiz) startQuiz();
   }
-  if (round && round.session.every(({q})=>bank.some(x=>x.id===q.id))) {
-    return <Round key={round.id} session={round.session} exit={()=>setRound(null)} start={start}/>;
-  }
+  const playing = quiz && round && round.session.every(({q})=>bank.some(x=>x.id===q.id));
   const practice = [...shuffled(fresh),...shuffled(wrong)];
   return <>
+    {playing && <Round key={round.id} session={round.session} exit={exitQuiz} start={start}/>}
+    <div hidden={!!playing} className="space-y-3">
     {!!bank.length && <section className={rose} aria-label="Прогресс викторины">
       <h3 className="text-lg font-semibold">Викторина по дневнику</h3>
       <p className={'mb-3 mt-1 '+muted}>Верно · {passed.length} из {bank.length} · Новых вопросов — {fresh.length}</p>
@@ -212,5 +213,6 @@ export default function Study({state,children}) {
     </details>}
     {!!stories.length && <Stories stories={stories}/>}
     {children(pair=>start(bank.filter(q=>q.pair===pair.key)))}
+    </div>
   </>;
 }

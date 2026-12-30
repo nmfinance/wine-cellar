@@ -95,14 +95,13 @@ function Comparison({pair,notes}) {
   </>;
 }
 
-function Card({pair,primary,notes,onQuiz}) {
-  const [open,setOpen] = useState(primary);
+function Card({pair,primary,notes,onQuiz,open,onToggle}) {
   const ref = useRef(null);
   useEffect(()=>{
     if (primary) ref.current?.scrollIntoView({block:'start'});
   },[primary]);
   return <article className={panel} ref={ref}>
-    <button className="w-full py-1 text-left" type="button" aria-expanded={open} onClick={()=>setOpen(!open)}>
+    <button className="w-full py-1 text-left" type="button" aria-expanded={open} onClick={onToggle}>
       <span className={'flex items-center gap-2 text-[13px] font-medium '+accent}>
         {dateText(pair.rows[0].t.date)}
         <ChevronDown aria-hidden className={'ml-auto size-4 '+(open?'rotate-180':'')}/>
@@ -115,18 +114,19 @@ function Card({pair,primary,notes,onQuiz}) {
   </article>;
 }
 
-export default function Discoveries({state,selected}) {
+export default function Discoveries({state,selected,expanded,onPair,quiz,startQuiz,exitQuiz}) {
   const {pairs,bank} = state;
   const [limit,setLimit] = useState(8);
   const first = pairs.find(p=>p.key===selected) || pairs[0];
   const list = first ? [first,...pairs.filter(p=>p!==first)] : [];
   return <section aria-label="Сравнения вин" className="space-y-3">
-    <Study state={state}>{start=>!first ? <section className={panel}>
+    <Study state={state} quiz={quiz} startQuiz={startQuiz} exitQuiz={exitQuiz}>{start=>!first ? <section className={panel}>
     <h3 className="font-semibold">Жду пару для сравнения</h3>
     <p className={'mt-1 '+muted}>Когда у двух разных вин с твоими оценками найдётся связь, я покажу её здесь. Например, два вина из одного хозяйства.</p>
     </section> : <>
     <p className={muted}>Сравнений — {list.length}. Для каждого вина беру последнюю дегустацию с оценкой. Нажми на название, чтобы открыть запись.</p>
     {list.slice(0,limit).map(pair=><Card key={pair.key} pair={pair} primary={pair.key===selected}
+      open={pair.key===expanded} onToggle={()=>onPair(pair.key)}
       notes={state.data.notes} onQuiz={bank.some(q=>q.pair===pair.key) ? ()=>start(pair) : null}/>)}
     {list.length>limit && <button className={'min-h-11 w-full text-sm font-medium '+accent}
       onClick={()=>setLimit(n=>n+8)}>Показать ещё · {list.length-limit}</button>}
