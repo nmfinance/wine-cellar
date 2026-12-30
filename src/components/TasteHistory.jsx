@@ -12,7 +12,7 @@ function Event({event:e,state,primary}) {
     <p className={'text-[13px] font-semibold '+accent}>{dateText(e.date)} · {milestones[e.kind]}</p>
     <h3 className="my-1 text-lg leading-tight font-semibold">{e.title}</h3>
     <p className="text-[15px]">{e.body}</p>
-    {!!e.examples.length && <details open={primary}>
+    {!!e.examples.length && <details>
       <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>На чём основан вывод</summary>
       <div className="border-l border-wine-400/40 pl-3">
         {e.examples.map((x,i)=><Citation key={i} item={x} state={state}/>)}
@@ -32,6 +32,8 @@ export default function TasteHistory({state,initial}) {
   const events = initial ? [...month.events].sort((a,b)=>Number(b.key===initial.key)-Number(a.key===initial.key)) : month.events;
   const years = [...new Set(months.map(m=>m.month.slice(0,4)))];
   const options = months.filter(m=>m.month.startsWith(year));
+  const entries = [...month.entries].reverse();
+  const entry = x=><Citation key={x.tastingId} state={state} item={x}/>;
   return <section className="space-y-3">
     <div className="flex items-center justify-between gap-3">
       {years.length > 1 ? <select aria-label="Год" className="min-h-11 rounded-lg bg-white px-2 dark:bg-stone-900" value={year}
@@ -44,18 +46,26 @@ export default function TasteHistory({state,initial}) {
       {options.map(m=><button key={m.month} type="button" className={choice+' min-w-12 flex-1 bg-white px-1 capitalize dark:bg-stone-900'}
         aria-label={caption(m.month)} aria-pressed={m===month} onClick={()=>setSelected(m.month)}>{caption(m.month,'short')}</button>)}
     </div>
-    <p className={muted} aria-live="polite"><span className="capitalize">{caption(month.month)}</span> · дегустаций за месяц {month.entries.length} · всего {month.count}</p>
-    {events.slice(0,3).map((event,i)=><Event key={event.key} event={event} state={state} primary={!i}/>)}
-    {events.length>3 && <details key={month.month} className="space-y-3">
-      <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Ещё за месяц · {events.length-3}</summary>
-      {events.slice(3).map(event=><Event key={event.key} event={event} state={state}/>)}
+    <h3 className={'mx-1 font-semibold '+muted} aria-live="polite"><span className="capitalize">{caption(month.month)}</span> · за месяц {entries.length} · всего {month.count}</h3>
+    {!!entries.length && <section key={month.month} aria-label="Дегустации месяца"
+      className="rounded-2xl bg-white px-4 dark:bg-stone-900 [&>a:first-child]:border-0">
+      {entries.slice(0,2).map(entry)}
+      {entries.length>2 && <details>
+        <summary className={'cursor-pointer border-t border-current/10 py-3 text-sm font-medium '+accent}>Ещё дегустации · {entries.length-2}</summary>
+        {entries.slice(2).map(entry)}
+      </details>}
+    </section>}
+    <h3 className={'mx-1 pt-2 font-semibold '+muted}>Как меняется вкус</h3>
+    {events.length>0 && <Event key={events[0].key} event={events[0]} state={state} primary/>}
+    {events.length>1 && <details key={'events-'+month.month} className="space-y-3">
+      <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Ещё наблюдения · {events.length-1}</summary>
+      {events.slice(1).map(event=><Event key={event.key} event={event} state={state}/>)}
     </details>}
     {!month.events.length && <p className={panel}>Новых выводов пока нет. Продолжаю собирать впечатления.</p>}
-    {!!month.entries.length && <details className={panel}>
-      <summary className="cursor-pointer py-1 font-medium">Дегустации месяца · {month.entries.length}</summary>
-      {month.entries.map(x=><Citation key={x.tastingId} state={state} item={x}/>)}
-    </details>}
-    <p className={muted}>До P24.3 история восстановлена по дневнику. Правки и удаление записей отражаются в истории. Повторение признака укрепляет вывод. О возможной перемене я скажу, только если реакции на похожие вина за два периода различаются.</p>
+    <details className={muted}>
+      <summary className="cursor-pointer py-3">Как читать историю</summary>
+      <p>Ранние записи восстановлены по дневнику. Правки и удаление записей отражаются в истории. Повторение признака укрепляет вывод. О возможной перемене я скажу, только если реакции на похожие вина за два периода различаются.</p>
+    </details>
   </section>;
 }
 

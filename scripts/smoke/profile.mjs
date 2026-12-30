@@ -32,7 +32,10 @@ try {
   })
   const open = path => page.goto(base+'#'+path)
   const button = name => page.getByRole('button',{name,exact:true})
-  const profile = () => button('Мой вкус').click()
+  const profile = async () => {
+    await button('Мой вкус').click()
+    await button('Заметки и оценки').click()
+  }
   const checkWidth = async () => assert.equal(await page.evaluate(() =>
     document.documentElement.scrollWidth <= window.innerWidth &&
     [...document.querySelectorAll('summary')].every(el => el.scrollWidth <= el.clientWidth+1)),true)
@@ -48,6 +51,7 @@ try {
   await profile()
   await page.getByText('Для персональных советов в меню оценено 0 из 10', {exact:false}).waitFor()
   await button('Закрыть профиль').click()
+  await page.getByRole('dialog',{name:'Сомелье'}).waitFor({state:'hidden'})
   await page.evaluate(async () => {
     const db = window.__db
     const wines = Array.from({length:10},(_,i)=>({

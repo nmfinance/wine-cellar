@@ -86,8 +86,27 @@ function intro(main,data) {
     'После первой дегустации здесь появятся твои впечатления. Оценки, заметки и ответы помогут мне понять твой вкус.';
 }
 
-export function Portrait({state}) {
-  const {main,rest} = leadingGroups(state.data.notes);
+export function Portrait({state,onPair}) {
+  const {main} = leadingGroups(state.data.notes);
+  // Ссылка на пример уместна только если оба вина подтверждают наблюдение.
+  const example = state.pairs.find(p=>main.some(g=>p.rows.every(r=>g.examples.some(x=>x.tastingId===r.t.id))));
+  return <section className={rose}>
+      <Wine aria-hidden className={'float-right ml-2 size-12 rotate-12 rounded-full bg-wine-400/10 p-2 stroke-[1.3] '+accent}/>
+      <p className={'text-[13px] font-semibold '+accent}>Наблюдение сомелье</p>
+      <h3 className="mt-1 mb-2 text-xl leading-tight font-semibold tracking-tight">{main.length ?
+        main.map((g,i)=>i && !g.grape ? traitName(g).toLowerCase() : traitName(g)).join(' и ') : 'Знакомлюсь с твоим вкусом'}</h3>
+      <p className="text-[15px] leading-relaxed">{intro(main,state.data)}</p>
+      {main.length>0 && <details>
+        <summary className={'-mb-2 cursor-pointer py-3 text-sm font-semibold '+accent}>Почему я так думаю</summary>
+        <div className="mt-2">{main.map(g=><Evidence key={g.key} g={g} state={state}/>)}</div>
+      </details>}
+      {example && <button className={'mt-2 min-h-11 text-sm font-semibold '+accent} onClick={()=>onPair(example.key)}>Посмотреть пример →</button>}
+    </section>;
+}
+
+export function Preferences({state}) {
+  const {rest} = leadingGroups(state.data.notes);
+  if (!rest.length) return null;
   const render = g=><details key={g.key} className="border-t border-stone-200 first:border-0 dark:border-stone-800">
     <summary className="group flex min-h-14 cursor-pointer list-none items-center justify-between gap-2 py-2.5">
       <span className="min-w-0 text-[15px] font-medium wrap-anywhere">{traitName(g)}
@@ -96,19 +115,7 @@ export function Portrait({state}) {
     </summary>
     <Evidence g={g} state={state}/>
   </details>;
-  return <>
-    <section className={rose}>
-      <Wine aria-hidden className={'float-right ml-2 size-12 rotate-12 rounded-full bg-wine-400/10 p-2 stroke-[1.3] '+accent}/>
-      <p className={'text-[13px] font-semibold '+accent}>Твой сомелье</p>
-      <h3 className="mt-1 mb-2 text-xl leading-tight font-semibold tracking-tight">{main.length ?
-        main.map((g,i)=>i && !g.grape ? traitName(g).toLowerCase() : traitName(g)).join(' и ') : 'Знакомлюсь с твоим вкусом'}</h3>
-      <p className="text-[15px] leading-relaxed">{intro(main,state.data)}</p>
-      {main.length>0 && <details>
-        <summary className={'-mb-2 cursor-pointer py-3 text-sm font-semibold '+accent}>Почему я так думаю</summary>
-        <div className="mt-2">{main.map(g=><Evidence key={g.key} g={g} state={state}/>)}</div>
-      </details>}
-    </section>
-    {!!rest.length && <section>
+  return <section>
       <h3 className="mb-2 font-semibold">Что я учту при выборе</h3>
       <div className="rounded-2xl bg-white px-4 dark:bg-stone-900">
         {rest.slice(0,3).map(render)}
@@ -117,8 +124,7 @@ export function Portrait({state}) {
           {rest.slice(3).map(render)}
         </details>}
       </div>
-    </section>}
-  </>;
+    </section>;
 }
 
 export function TasteChart({state}) {
@@ -128,7 +134,7 @@ export function TasteChart({state}) {
   const style = styles.some(s=>s.style===filter) ? filter : '';
   const {axes,aromas,n,nose,reactions,recovered,legacyTotal} = sensoryChart(state.tastings,state.wines,all?0:8,style,state.data.notes);
   const measured = axes.filter(x=>x.n);
-  if (!state.data.ratedCount) return null;
+  if (!state.data.ratedCount) return <p className={panel}>График появится после первой дегустации с оценкой.</p>;
   return <section aria-label="Графический портрет вкуса" className={panel}>
     <h3 className="font-semibold">Вкус в бокале</h3>
     <div className="my-2 flex flex-wrap gap-2">

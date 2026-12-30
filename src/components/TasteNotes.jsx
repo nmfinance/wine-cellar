@@ -87,7 +87,7 @@ export default function TasteNotes({ state }) {
   };
   const recurring = notes?.patterns.filter(g => g.n > 1 || g.mixed) || [];
   const single = notes?.patterns.filter(g => g.n === 1 && !g.mixed) || [];
-  return <section aria-label="Из твоих записей" className="mt-5">
+  return <section aria-label="Из твоих записей">
     <h3 className="mb-1 text-sm font-semibold">Из твоих записей</h3>
     {enabled ? <>
       <Progress notes={notes} budget={budget} />

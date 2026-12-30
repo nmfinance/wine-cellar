@@ -49,7 +49,10 @@ try {
     }
     return json({ok:false,error:'offline'})
   })
-  const open = () => page.getByRole('button',{name:'Мой вкус',exact:true}).click()
+  const open = async () => {
+    await page.getByRole('button',{name:'Мой вкус',exact:true}).click()
+    await page.getByRole('button',{name:'Заметки и оценки',exact:true}).click()
+  }
   const section = page.getByRole('region',{name:'Из твоих записей'})
   const wait = text => section.getByText(text,{exact:false}).first().waitFor()
   const advice = () => page.evaluate(async ()=>

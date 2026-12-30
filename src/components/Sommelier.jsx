@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { BookOpen, ChevronDown, MessagesSquare, Send } from 'lucide-react';
+import { BookOpen, Send } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { db } from '../db.js';
 import { lessonChoices } from '../ai/lessons.js';
@@ -87,10 +87,7 @@ export function Conversation({state}) {
     <p className="ml-4 rounded-2xl rounded-br-sm bg-wine-100 p-3 dark:bg-wine-900">{t.question}</p>
     <p className="mr-3 rounded-2xl rounded-bl-sm bg-stone-100 p-3 dark:bg-stone-800">{t.answer}</p>
   </div>;
-  return <details className={'group '+panel}>
-    <summary className={'flex min-h-11 cursor-pointer list-none items-center gap-2 font-semibold '+accent}>
-      <MessagesSquare aria-hidden className="size-5"/>Обсудить с сомелье <ChevronDown aria-hidden className="ml-auto size-4 group-open:rotate-180"/>
-    </summary>
+  return <section className={panel} aria-label="Переписка">
     {turns.length>1 && <details>
       <summary className={'cursor-pointer py-3 '+muted}>Раньше · {turns.length-1}</summary>
       {turns.slice(0,-1).map(message)}
@@ -114,5 +111,5 @@ export function Conversation({state}) {
           !!turns.length && <button className={'min-h-11 '+muted} type="button" onClick={clear}>Очистить диалог</button>}
       </div>
     </form>
-  </details>;
+  </section>;
 }

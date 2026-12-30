@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronRight, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { readSommelier } from '../data/portrait.js';
-import Discoveries, { DiscoveryPreview } from './Discoveries.jsx';
+import { PairDetail, PairList } from './Discoveries.jsx';
+import { makeRound, Quiz, Reviews, Stories } from './Study.jsx';
+import { StudyMenu, TasteMenu, titles } from './SommelierMenu.jsx';
 import { formatMean, formatTasteProfile, groupTitle, repeatAnswers } from '../ai/profileCore.js';
 import { pluralize } from '../utils/plural.js';
-import { Portrait, TasteChart } from './Portrait.jsx';
+import { accent, panel, Preferences, TasteChart } from './Portrait.jsx';
 import TasteHistory from './TasteHistory.jsx';
 import { Lesson, Conversation } from './Sommelier.jsx';
 import TasteNotes from './TasteNotes.jsx';
@@ -66,7 +68,6 @@ function Profile({ state }) {
       </p>
       <p className={'mt-1 ' + muted}>По последнему ответу для каждого вина. Пропуски не учитываются.</p>
     </div>}
-    <TasteNotes state={state} />
     {d.ratedCount < 3 && <p className={'mt-4 ' + muted}>Для сравнения нужны две группы хотя бы по три похожих вина. Чтобы оценка учитывалась, измени хотя бы один балл при дегустации.</p>}
     {primary && <>
       <h3 className={heading}>Что выделяется</h3>
@@ -108,99 +109,113 @@ function Profile({ state }) {
   </>;
 }
 
-// Диалог поверх текущего экрана сохраняет уже выбранные фото винной карты.
+// Вкладки меняют корневой экран. Каждая вложенная страница — один шаг назад.
+// При чтении карточки маршрутизатор сохраняет диалог и последний видимый шаг.
 export default function TasteProfileSheet({ visible, initialEvent, step }) {
   const state = useLiveQuery(readSommelier, []);
   const navigate = useNavigate();
   const location = useLocation();
-  const [tab,setTab] = useState(initialEvent?.pair ? 'Открытия' : initialEvent ? 'История' : 'Портрет');
-  const [selected,setSelected] = useState(initialEvent?.pair);
-  const [initialPair,setInitialPair] = useState(initialEvent?.pair);
+  const [round,setRound] = useState(null);
   const dialog = useRef(null);
   const body = useRef(null);
-  const position = useRef({ top: 0 });
-  const depth = Number(!!step.pair) + Number(!!step.quiz);
+  const positions = useRef(new Map());
+  const tab = step.tab ?? (initialEvent?.pair ? 'pair' : initialEvent ? 'history' : 'taste');
+  const trail = step.trail ?? [];
+  const page = trail.at(-1) ?? tab;
+  const parent = trail.at(-2) ?? tab;
+  const nested = trail.length > 0 || tab === 'pair';
   const back = () => navigate(-1);
-  const close = () => navigate(-1-depth);
-  function openPair(pair) {
-    if (initialPair) {
-      setInitialPair(null);
-      if (initialPair === pair) return;
-    }
-    if (step.pair === pair) return back();
-    navigate(location, { state: { ...step, pair }, replace: !!step.pair });
+  const close = () => navigate(-1-trail.length);
+
+  function remember() {
+    positions.current.set(page,{top:body.current.scrollTop,focus:document.activeElement});
   }
-  function startQuiz() {
-    position.current.beforeQuiz = body.current.scrollTop;
-    navigate(location, { state: { ...step, quiz: true } });
+  function go(next,params) {
+    remember();
+    positions.current.delete(next);
+    navigate(location,{state:{...step,...params,trail:[...trail,next]}});
   }
-  useLayoutEffect(() => {
-    if (!step.quiz && position.current.beforeQuiz != null) {
-      body.current.scrollTop = position.current.beforeQuiz;
-      delete position.current.beforeQuiz;
-    }
-  }, [step.quiz]);
-  function show(label,key) {
-    if (key) {
-      setSelected(key);
-      openPair(key);
-    } else if (label !== tab) {
-      setInitialPair(null);
-      delete position.current.beforeQuiz;
-      if (depth) navigate(-depth);
-    }
-    setTab(label);
-    body.current.scrollTop=0;
+  function switchTab(next) {
+    if (tab===next) { body.current.scrollTop=0; return; }
+    remember();
+    navigate(location,{replace:true,state:{sommelier:step.sommelier,tab:next}});
   }
+  function start(questions) {
+    setRound(makeRound(questions));
+    if (page!=='round') go('round');
+  }
+
   useLayoutEffect(()=>{
     if (!visible) return;
     const node = dialog.current;
-    const scroller = body.current;
     const before = document.body.style.overflow;
     node.showModal();
-    position.current.focus?.focus({preventScroll:true});
-    scroller.scrollTop = position.current.top;
     document.body.style.overflow = 'hidden';
-    return ()=>{
-      position.current.top = scroller.scrollTop;
-      position.current.focus = document.activeElement;
-      node.close();
-      document.body.style.overflow = before;
-    };
+    return ()=>{node.close();document.body.style.overflow = before;};
   },[visible]);
-  const n = state?.data.tastingsCount;
-  return <dialog ref={dialog} onCancel={e=>{e.preventDefault();back();}} aria-label="Мой вкус"
+
+  useLayoutEffect(()=>{
+    if (!visible) return;
+    const scroller = body.current;
+    const saved = positions.current.get(page);
+    if (saved?.focus?.isConnected && dialog.current.contains(saved.focus)) {
+      saved.focus.focus({preventScroll:true});
+    }
+    scroller.scrollTop = saved?.top || 0;
+  },[page,visible]);
+
+  const pair = state?.pairs.find(p=>p.key===(step.pair ?? initialEvent?.pair));
+  const questions = pair ? state.bank.filter(q=>q.pair===pair.key) : [];
+  return <dialog ref={dialog} onCancel={e=>{e.preventDefault();back();}} aria-label="Сомелье"
     className="fixed inset-0 mx-auto h-dvh max-h-dvh w-full max-w-[480px] bg-stone-50 text-stone-900 backdrop:bg-black/40 open:flex open:flex-col dark:bg-stone-950 dark:text-stone-100">
     <header className="shrink-0 px-4 pt-[max(12px,env(safe-area-inset-top))] pb-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-2xl font-semibold tracking-tight">Мой вкус</h2>
-        <button className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={close}><X className="size-5" /></button>
+      <div className="flex items-center gap-2">
+        {nested ? <button type="button" className={'mr-auto flex min-h-11 items-center gap-1.5 text-sm font-semibold '+accent}
+          aria-label="Назад" onClick={back}>
+          <ArrowLeft aria-hidden className="size-5"/>{trail.length ? titles[parent] : 'К вину'}
+        </button> : <>
+          <h2 className="flex-1 text-2xl font-semibold tracking-tight">Сомелье</h2>
+          {state?.enabled && <button type="button" className={'flex min-h-11 items-center gap-1.5 text-sm font-semibold '+accent}
+            onClick={()=>go('chat')}><MessagesSquare aria-hidden className="size-5"/>Чат</button>}
+        </>}
+        <button type="button" className="-mr-2 grid size-11 place-items-center" aria-label="Закрыть профиль" onClick={close}><X className="size-5" /></button>
       </div>
-      {state && <p className={muted}>{n} {pluralize(n,'дегустация','дегустации','дегустаций')}
-        {state.enabled ? ' · '+state.data.notes.total+' с заметками или ответами' : ' · анализ записей выключен'}</p>}
-      <div className="mt-3 flex rounded-xl bg-stone-200/75 p-1 dark:bg-stone-800" role="group" aria-label="Раздел профиля">
-        {['Портрет','Открытия','История'].map(label=><button type="button" key={label} aria-pressed={tab===label}
+      {!nested && <div className="mt-2 flex rounded-xl bg-stone-200/75 p-1 dark:bg-stone-800" role="group" aria-label="Раздел сомелье">
+        {['taste','study','history'].map(key=><button type="button" key={key} aria-pressed={tab===key}
           className="min-h-11 flex-1 rounded-lg text-sm font-medium aria-pressed:bg-white aria-pressed:font-semibold aria-pressed:text-wine-600 aria-pressed:shadow-sm dark:aria-pressed:bg-stone-900 dark:aria-pressed:text-wine-200"
-          onClick={()=>show(label)}>{label}</button>)}
-      </div>
+          onClick={()=>switchTab(key)}>{titles[key]}</button>)}
+      </div>}
     </header>
-    <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(24px,env(safe-area-inset-bottom))] wrap-anywhere">
+    {/* Внешние карточки открываются ссылками. Запоминаем позицию до закрытия диалога. */}
+    <div ref={body} onClickCapture={e=>{if(e.target.closest('a[href^="#/"]')) remember();}}
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(24px,env(safe-area-inset-bottom))] wrap-anywhere">
       {!state ? <p role="status">Собираю портрет…</p> : <>
-        <div hidden={tab!=='Портрет'} className="space-y-4">
-          <Portrait state={state}/>
-          {state.enabled && <Conversation state={state}/>}
-          {state.pairs.length>0 && <DiscoveryPreview pair={state.pairs[0]} onOpen={pair=>show('Открытия',pair)}/>}
-          <Lesson state={state}/>
-          <TasteChart state={state}/>
-          <section className="rounded-2xl bg-white p-4 dark:bg-stone-900">
-            <h3 className="mb-3 font-semibold">Подробный разбор</h3>
+        {nested && !['pair','round'].includes(page) && <h2 className="mb-4 text-xl font-semibold tracking-tight">{titles[page]}</h2>}
+        <div hidden={page!=='taste'}><TasteMenu state={state} go={go}/></div>
+        <div hidden={page!=='study'}><StudyMenu state={state} go={go}/></div>
+        <div hidden={page!=='history'}><TasteHistory state={state} initial={initialEvent}/></div>
+        {state.enabled ? <div hidden={page!=='chat'}><Conversation state={state}/></div>
+          : page==='chat' && <p className={panel}>Чат доступен при включённом анализе записей.</p>}
+        {page==='graph' && <TasteChart state={state}/>}
+        {page==='notes' && <div className="space-y-4">
+          <Preferences state={state}/>
+          <div className={panel}><TasteNotes state={state}/></div>
+          <section className={panel}>
+            <h3 className="mb-3 font-semibold">Оценки и стили</h3>
             <Profile state={state}/>
           </section>
-        </div>
-        {tab==='Открытия' && <Discoveries state={state} selected={selected}
-          expanded={step.pair ?? initialPair} onPair={openPair}
-          quiz={step.quiz} startQuiz={startQuiz} exitQuiz={back}/>}
-        <div hidden={tab!=='История'}><TasteHistory state={state} initial={initialEvent}/></div>
+        </div>}
+        {page==='stories' && <Stories stories={state.stories}/>}
+        {page==='task' && <Lesson state={state}/>}
+        {page==='reviews' && <Reviews checks={state.checks}/>}
+        {trail.includes('pairs') && <div hidden={page!=='pairs'}>
+          <PairList pairs={state.pairs} onOpen={pair=>go('pair',{pair})}/>
+        </div>}
+        {(tab==='pair' || trail.includes('pair')) && <div hidden={page!=='pair'}>
+          <PairDetail key={pair?.key} pair={pair} notes={state.data.notes}
+            onQuiz={questions.length ? ()=>start(questions) : null}/>
+        </div>}
+        {(page==='quiz' || page==='round') && <Quiz bank={state.bank} round={page==='round' ? round : null} start={start}/>}
       </>}
     </div>
   </dialog>;

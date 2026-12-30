@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUpRight, ChevronDown, ChevronRight, Lightbulb } from 'lucide-react';
-import Study, { PairInsight } from './Study.jsx';
+import { ChevronRight, Lightbulb } from 'lucide-react';
+import { PairInsight } from './Study.jsx';
 import { sensoryChart } from '../ai/portrait.js';
 import { formatMean } from '../ai/profileCore.js';
 import { accent, muted, panel, rose, dateText } from './Portrait.jsx';
@@ -28,7 +28,8 @@ function PairChart({rows}) {
   const axes = a.axes.map((axis,i)=>({...axis,values:[axis.value,b.axes[i].value]}))
     .filter(axis=>axis.values.every(Number.isFinite));
   if (!axes.length) return null;
-  return <section aria-label="Сравнение по шкалам" className="mt-3 space-y-3">
+  return <details className="space-y-3 pb-1">
+    <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Сравнение по шкалам</summary>
     {axes.map(({key,title,values})=><div key={key} className="grid grid-cols-[2rem_1fr_2rem] items-center gap-x-2">
       <span className="text-right text-sm font-semibold tabular-nums">{values[0]}</span>
       <div>
@@ -41,95 +42,89 @@ function PairChart({rows}) {
       </div>
       <span className="text-sm font-semibold tabular-nums">{values[1]}</span>
     </div>)}
-    <p className={muted}>Интенсивность из 100. Слева — первое вино, справа — второе.
+    <p className={muted}>Интенсивность из 100. Слева — вино А, справа — Б.
       {!!(a.legacyTotal || b.legacyTotal) && ' В старых анкетах пропущены неподтверждённые 70.'}</p>
-  </section>;
+  </details>;
 }
 
-function Comparison({pair,notes}) {
-  const {rows,signal,question,kind} = pair;
-  const passports = new Map(rows.filter(r=>r.passport).map(r=>[r.passport,r.estate]));
-  return <>
-    <p className="my-3 text-[15px] leading-relaxed">{pair.body}</p>
-    <div className="grid grid-cols-2 gap-3 border-y border-stone-200 py-3 dark:border-stone-700">
-      {rows.map(({t,w,label,estate,style,price,grape},i)=><div key={t.id} className="min-w-0">
-        <Link className="block min-h-11" to={'/tasting/'+t.id}>
-          <span className="flex items-center gap-1.5">
-            <span className={dot(i)}/>{i?'Б':'А'}<strong className="text-xl tabular-nums">{formatMean(t.totalScore)}</strong>
-            <ArrowUpRight aria-hidden className={'ml-auto size-4 '+accent}/>
-          </span>
-          <span className={'mt-1 block text-sm font-semibold '+accent}>{label}</span>
-          <span className={muted}>{dateText(t.date)}</span>
-        </Link>
-        <div className={'mt-2 space-y-1 '+muted}>
-          {estate && <p>{estate}</p>}
-          <p>{[w.region,w.country].filter(Boolean).join(' · ')}</p>
-          <p>{style}</p>
-          {kind==='grape' && <p>{grape}</p>}
-          {kind==='price' && <p>{price.toLocaleString('ru-RU')} ₽</p>}
-        </div>
-      </div>)}
-    </div>
-    <PairChart rows={rows}/>
-    {signal && <div className="mt-3 space-y-2">
-      <h4 className="text-sm font-semibold">Из заметок · {signal[0].label}</h4>
-      {signal.map((x,i)=><p key={x.tastingId} className="flex gap-2 text-sm">
-        <span className={'mt-1.5 '+dot(i)}/><span>«{x.quote}»</span>
-      </p>)}
-    </div>}
-    <div className={'mt-3 text-sm leading-relaxed '+rose}>
-      <h4 className={'mb-1 font-semibold '+accent}>На что обратить внимание</h4>
-      {question}
-    </div>
-    {notes && pair.cacheKey && <PairInsight key={pair.cacheKey} pair={pair} notes={notes}/>}
-    {rows.some(r=>r.aromas.length>0) && <details>
-      <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Ароматы из дневника</summary>
-      {rows.map(({t,aromas},i)=><p key={t.id} className="mb-2 flex gap-2 text-sm">
-        <span className={'mt-1.5 '+dot(i)}/><span>{aromas.join(', ') || 'Нет отметок'}</span>
-      </p>)}
-    </details>}
-    {[...passports].map(([id,name])=><Link key={id} to={'/winery/'+id}
-      className={'flex min-h-11 items-center gap-2 border-t border-stone-200 py-2 text-sm dark:border-stone-700 '+accent}>
-      Паспорт · {name}<ChevronRight aria-hidden className="ml-auto size-4 shrink-0"/>
-    </Link>)}
-  </>;
-}
-
-function Card({pair,primary,notes,onQuiz,open,onToggle}) {
-  const ref = useRef(null);
-  useEffect(()=>{
-    if (primary) ref.current?.scrollIntoView({block:'start'});
-  },[primary]);
-  return <article className={panel} ref={ref}>
-    <button className="w-full py-1 text-left" type="button" aria-expanded={open} onClick={onToggle}>
-      <span className={'flex items-center gap-2 text-[13px] font-medium '+accent}>
-        {dateText(pair.rows[0].t.date)}
-        <ChevronDown aria-hidden className={'ml-auto size-4 '+(open?'rotate-180':'')}/>
-      </span>
-      <span className="mt-1 block text-lg leading-tight font-semibold">{pair.title}</span>
-      {!open && <span className={'mt-1 block '+muted}>{names(pair)}</span>}
-    </button>
-    {onQuiz && <button className={'block min-h-11 text-sm font-semibold '+accent} onClick={onQuiz}>Проверить себя</button>}
-    {open && <Comparison pair={pair} notes={notes}/>}
-  </article>;
-}
-
-export default function Discoveries({state,selected,expanded,onPair,quiz,startQuiz,exitQuiz}) {
-  const {pairs,bank} = state;
+export function PairList({pairs,onOpen}) {
   const [limit,setLimit] = useState(8);
-  const first = pairs.find(p=>p.key===selected) || pairs[0];
-  const list = first ? [first,...pairs.filter(p=>p!==first)] : [];
-  return <section aria-label="Сравнения вин" className="space-y-3">
-    <Study state={state} quiz={quiz} startQuiz={startQuiz} exitQuiz={exitQuiz}>{start=>!first ? <section className={panel}>
+  if (!pairs.length) return <section className={panel}>
     <h3 className="font-semibold">Жду пару для сравнения</h3>
     <p className={'mt-1 '+muted}>Когда у двух разных вин с твоими оценками найдётся связь, я покажу её здесь. Например, два вина из одного хозяйства.</p>
-    </section> : <>
-    <p className={muted}>Сравнений — {list.length}. Для каждого вина беру последнюю дегустацию с оценкой. Нажми на название, чтобы открыть запись.</p>
-    {list.slice(0,limit).map(pair=><Card key={pair.key} pair={pair} primary={pair.key===selected}
-      open={pair.key===expanded} onToggle={()=>onPair(pair.key)}
-      notes={state.data.notes} onQuiz={bank.some(q=>q.pair===pair.key) ? ()=>start(pair) : null}/>)}
-    {list.length>limit && <button className={'min-h-11 w-full text-sm font-medium '+accent}
-      onClick={()=>setLimit(n=>n+8)}>Показать ещё · {list.length-limit}</button>}
-    </>}</Study>
   </section>;
+  return <section aria-label="Список сравнений">
+    <div className="divide-y divide-stone-200 rounded-2xl bg-white px-4 dark:divide-stone-800 dark:bg-stone-900">
+      {pairs.slice(0,limit).map(pair=><button key={pair.key} type="button" onClick={()=>onOpen(pair.key)}
+        className="flex w-full items-center gap-2 py-3.5 text-left">
+        <span className="min-w-0 flex-1">
+          <span className={'block text-[13px] '+accent}>{dateText(pair.rows[0].t.date)}</span>
+          <span className="my-1 block font-semibold">{pair.title}</span>
+          <span className={muted}>{names(pair)}</span>
+        </span>
+        <ChevronRight className="size-4 shrink-0" aria-hidden/>
+      </button>)}
+    </div>
+    {pairs.length>limit && <button className={'min-h-11 w-full text-sm font-medium '+accent}
+      onClick={()=>setLimit(n=>n+8)}>Показать ещё · {pairs.length-limit}</button>}
+    <p className={'mt-3 '+muted}>У каждого вина беру последнюю дегустацию с оценкой.</p>
+  </section>;
+}
+
+export function PairDetail({pair,notes,onQuiz}) {
+  if (!pair) return <p className={panel}>После изменения записей это сравнение больше недоступно.</p>;
+  const {rows,signal,question,kind} = pair;
+  const passports = new Map(rows.filter(r=>r.passport).map(r=>[r.passport,r.estate]));
+  return <article>
+    <h3 className="mb-4 text-xl leading-tight font-semibold">{pair.title}</h3>
+    <div className="divide-y divide-stone-200 rounded-2xl bg-white px-4 dark:divide-stone-800 dark:bg-stone-900">
+      {rows.map(({t,label,style,price,grape},i)=><Link key={t.id} to={'/tasting/'+t.id}
+        className="flex min-h-14 items-center gap-2 py-3">
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{label}</span>
+          <span className={'mt-1 flex items-baseline gap-1.5 '+muted}>
+            <span className={dot(i)}/>{i?'Б':'А'} · {dateText(t.date)}
+          </span>
+          <span className={muted}>{[style,kind==='grape' && grape,kind==='price' && price.toLocaleString('ru-RU')+' ₽'].filter(Boolean).join(' · ')}</span>
+        </span>
+        <strong className={'text-lg tabular-nums '+accent}>{formatMean(t.totalScore)}</strong>
+        <ChevronRight className="size-4 shrink-0" aria-hidden/>
+      </Link>)}
+    </div>
+    <section className={'my-4 '+rose}>
+      <p className="text-[15px] leading-relaxed">{pair.body}</p>
+      {signal && <div className="mt-3 space-y-2">
+        <h4 className="text-sm font-semibold">Из заметок · {signal[0].label}</h4>
+        {signal.map((x,i)=><p key={x.tastingId} className="flex gap-2 text-sm">
+          <span className={'mt-1.5 '+dot(i)}/><span>«{x.quote}»</span>
+        </p>)}
+      </div>}
+      <h4 className={'mt-3 mb-1 text-sm font-semibold '+accent}>На что обратить внимание</h4>
+      <p className="text-sm leading-relaxed">{question}</p>
+      {onQuiz && <button type="button" className={'mt-2 min-h-11 text-sm font-semibold '+accent}
+        onClick={onQuiz}>Проверить себя <ChevronRight className="inline size-4" aria-hidden/></button>}
+    </section>
+    {notes && pair.cacheKey && <div className={'mb-4 '+panel}>
+      <PairInsight key={pair.cacheKey} pair={pair} notes={notes}/>
+    </div>}
+    <div className="divide-y divide-stone-200 rounded-2xl bg-white px-4 dark:divide-stone-800 dark:bg-stone-900">
+      <PairChart rows={rows}/>
+      {rows.some(r=>r.aromas.length>0) && <details>
+        <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Ароматы из дневника</summary>
+        {rows.map(({t,aromas},i)=><p key={t.id} className="mb-2 flex gap-2 text-sm">
+          <span className={'mt-1.5 '+dot(i)}/><span>{i?'Б':'А'} · {aromas.join(', ') || 'Нет отметок'}</span>
+        </p>)}
+      </details>}
+      {rows.some(r=>r.estate || r.w.region || r.w.country) && <details>
+        <summary className={'cursor-pointer py-3 text-sm font-medium '+accent}>Происхождение вин</summary>
+        {rows.map(({t,w,estate},i)=><p key={t.id} className="mb-2 text-sm">
+          {i?'Б':'А'} · {[estate,w.region,w.country].filter(Boolean).join(' · ') || 'Нет данных'}
+        </p>)}
+      </details>}
+      {[...passports].map(([id,name])=><Link key={id} to={'/winery/'+id}
+        className={'flex min-h-11 items-center gap-2 py-2 text-sm '+accent}>
+        Паспорт · {name}<ChevronRight aria-hidden className="ml-auto size-4 shrink-0"/>
+      </Link>)}
+    </div>
+  </article>;
 }

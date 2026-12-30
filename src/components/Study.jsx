@@ -25,7 +25,8 @@ function Story({item}) {
   </div>;
 }
 
-function Stories({stories}) {
+export function Stories({stories}) {
+  if (!stories.length) return <p className={panel}>Истории появятся, когда я узнаю в дневнике хозяйство из своей подборки.</p>;
   const now = new Date();
   const day = Date.UTC(now.getFullYear(),now.getMonth(),now.getDate())/86400000;
   const today = stories[day%stories.length];
@@ -68,7 +69,7 @@ export function PairInsight({pair,notes}) {
       setBusy(false);
     }
   }
-  return <section className="mt-3 border-t border-current/10 pt-3">
+  return <section>
     <h4 className={'flex items-center gap-1.5 font-semibold '+accent}><Sparkles className="size-4"/>Разбор сомелье · ИИ</h4>
     {saved ? <div className="mt-2 space-y-3 text-[15px] leading-relaxed">
       <p>{saved.observation}</p>
@@ -120,7 +121,7 @@ function shuffled(items) {
 }
 
 // Набор вопросов фиксирован до конца раунда. Оцениваем только первую попытку.
-function Round({session,exit,start}) {
+function Round({session,start}) {
   const [index,setIndex] = useState(0);
   const [response,setResponse] = useState(null);
   const [mistakes,setMistakes] = useState([]);
@@ -153,7 +154,7 @@ function Round({session,exit,start}) {
     <div className="flex items-center justify-between gap-2">
       <h3 ref={top} tabIndex={-1} className={'text-sm font-bold outline-none '+accent}>
         {q?'Вопрос '+(index+1)+' из '+session.length:'Раунд завершён'}</h3>
-      <button className={link} onClick={exit}>К открытиям</button>
+
     </div>
     {!q ? <div className="space-y-3 pb-2">
       <p className="text-xl font-semibold">Верно · {session.length-mistakes.length} из {session.length}</p>
@@ -182,22 +183,28 @@ function Round({session,exit,start}) {
   </section>;
 }
 
-export default function Study({state,children,quiz,startQuiz,exitQuiz}) {
+export function Reviews({checks}) {
+  return <section className={panel}>
+    <p className={'mb-2 '+muted}>{checks.length
+      ? 'Слова и шкала могут описывать разные впечатления. Проверь совпадение.'
+      : 'Все записи проверены.'}</p>
+    {checks.map(c=><Review key={c.stamp} check={c}/>)}
+  </section>;
+}
+
+export function Quiz({bank,round,start}) {
   const log = useLiveQuery(quizLog,[]);
-  const {bank,stories,checks} = state;
-  const [round,setRound] = useState(null);
-  const {fresh,wrong,passed} = progressFor(bank,log);
-  function start(questions) {
-    setRound({id:crypto.randomUUID(),session:questions.map(q=>({q,order:shuffled([0,1])}))});
-    if (!quiz) startQuiz();
+  if (round) {
+    if (!round.session.every(({q})=>bank.some(x=>x.id===q.id))) {
+      return <p className={panel}>Дневник изменился. Вернись и начни новый раунд.</p>;
+    }
+    return <Round key={round.id} session={round.session} start={start}/>;
   }
-  const playing = quiz && round && round.session.every(({q})=>bank.some(x=>x.id===q.id));
+  if (!bank.length) return <p className={panel}>Вопросы появятся вместе с первой парой вин или историей винодельни.</p>;
+  const {fresh,wrong,passed} = progressFor(bank,log);
   const practice = [...shuffled(fresh),...shuffled(wrong)];
-  return <>
-    {playing && <Round key={round.id} session={round.session} exit={exitQuiz} start={start}/>}
-    <div hidden={!!playing} className="space-y-3">
-    {!!bank.length && <section className={rose} aria-label="Прогресс викторины">
-      <h3 className="text-lg font-semibold">Викторина по дневнику</h3>
+  return <section className={rose} aria-label="Прогресс викторины">
+      <h3 className="text-lg font-semibold">Твой прогресс</h3>
       <p className={'mb-3 mt-1 '+muted}>Верно · {passed.length} из {bank.length} · Новых вопросов — {fresh.length}</p>
       <div className="flex flex-wrap gap-2">
         <button className={action} disabled={!log} onClick={()=>start((practice.length?practice:shuffled(bank)).slice(0,5))}>
@@ -205,14 +212,9 @@ export default function Study({state,children,quiz,startQuiz,exitQuiz}) {
         </button>
         {!!wrong.length && <button className={link} onClick={()=>start(shuffled(wrong))}>Повторить ошибки · {wrong.length}</button>}
       </div>
-    </section>}
-    {!!checks.length && <details className={panel}>
-      <summary className="cursor-pointer py-2 font-semibold">Сверить с дневником · {checks.length}</summary>
-      <p className={'mb-2 '+muted}>Слова и шкала могут описывать разные впечатления. Проверь совпадение.</p>
-      {checks.map(c=><Review key={c.stamp} check={c}/>)}
-    </details>}
-    {!!stories.length && <Stories stories={stories}/>}
-    {children(pair=>start(bank.filter(q=>q.pair===pair.key)))}
-    </div>
-  </>;
+    </section>;
+}
+
+export function makeRound(questions) {
+  return {id:crypto.randomUUID(),session:questions.map(q=>({q,order:shuffled([0,1])}))};
 }
